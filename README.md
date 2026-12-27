@@ -1,0 +1,105 @@
+# Ambush.gg
+
+A small native companion for League of Legends: player lookup and an in-game strip with gold difference
+and objective timers. One Rust program drawn by the Windows compositor. No browser engine and no account; only the tier list needs a (free) Riot key.
+
+## Using it
+
+Run `ambush.exe`. Closing the window keeps it in the tray, so the overlay works; quit it from the tray icon.
+`ambush.exe --tray` starts it without the window.
+
+The first start puts *Ambush.gg* into the Start menu, so Windows search finds it. Put the exe where it is to stay before that;
+*Settings → Show in Windows search* takes the entry away again.
+
+| | |
+|---|---|
+| **Players** | Type `Name#TAG`. Needs the League client open and signed in; finds players of your own region. |
+| | Every match has a score. Click one for the scoreboard and the gold graph with dragons, Baron and towers. *Analysis* takes one player apart, also against their lane opponent and what is usual for them; *Timeline* lists every kill and objective. |
+| | *Champions* shows win rate, KDA and CS per champion. *Compare* puts two players side by side. |
+| **Friends** | Who is in a game, with which champion and for how long. Refreshes every ten seconds. Click one who is playing to see both teams with ranks (needs a Riot key). |
+| | *Live game* on any profile does the same for that player. Players who hide their name stay hidden. |
+| **Tier list** | Win, pick and ban rates that Ambush.gg counts itself. Needs an invite or a Riot key, see below. Click a champion for runes, spells, items and matchups. |
+| **Live game** | In champion select: how to build your pick, and *Use* puts the runes into the client (only the page named Ambush.gg is ever replaced). In a match: both teams, lane by lane, with recent form. |
+| **Overlay** | Shows by itself during a game. Hold Tab for the lanes. *Settings → Move it* to place it. |
+
+Keys: `Ctrl+L` search, `Ctrl+1` to `Ctrl+5` pages, `F5` refresh, `Esc` back from a match.
+
+League has to run in **Borderless** or **Windowed** mode, because nothing can lie on top of exclusive fullscreen.
+
+## Movement
+
+*Settings → Movement*: playful (things rise to the pointer, give way and spring back) or calm (no bounces), in three speeds.
+With *Animation effects* off in Windows, everything arrives at once. The compositor does the moving; the program sleeps in between.
+
+## What the numbers mean
+
+- **Gold** is the full price of the items each player carries. The game does not reveal anybody's unspent gold,
+  so this is an estimate that jumps when people shop.
+- **Timers** come from announced kills plus fixed respawn times, set at the top of `src/live.rs`. If a patch changes them, change them there.
+  They are shown on Summoner's Rift (mode `CLASSIC`) only; Swiftplay has other times.
+- **The score** of a match, nought to ten, is Ambush.gg's own recipe and only compares the ten players of that one match: KDA 28 %, part in kills 22,
+  damage dealt or taken 20, gold 12, vision 10, objectives 8, and a little for winning. MVP is the best of the winners, ACE the best of the others.
+- Enemy ultimates and summoner spells are **not** tracked. Riot forbids it.
+
+## The tier list and live games
+
+Nobody gives out finished win rates for free, so Ambush.gg counts them: ranked Solo games of the current patch, played by
+Challenger, Grandmaster and Master players of your region, through Riot's official API.
+
+There are two ways in, both under *Settings*:
+
+- **A group invite.** A link from whoever runs the relay of your group, see below. Nothing else is needed.
+- **A Riot key of your own.** Sign in at https://developer.riotgames.com and copy one. A development key ends after 24 hours; for
+  one that lasts, choose *Register Product* → *Personal API Key*.
+
+Both are encrypted for your Windows account and kept in `%LOCALAPPDATA%\Ambush.gg`.
+
+A personal key allows 100 requests in two minutes. Counting uses up to 80 of them, which makes roughly 2,300 matches an hour;
+the rest is kept free for looking at live games. What was counted is kept, and
+starts over with every patch. A champion is listed after 20 games in a role. The tier comes from the win rate, pulled
+towards 50 % while there are few games: S from 52.5 %, A 51 %, B 49.5 %, C 48 %.
+
+## Sharing with friends: the relay
+
+Riot does not allow a key inside a program that is given to others. So `relay/` holds a small server for Cloudflare's free plan that keeps the key and answers only people with the code.
+**It works on its own: nobody's PC has to be on.** It
+
+- counts ranked matches day and night, for the tier list and the builds;
+- passes on three questions (an account, a running game, a rank), remembers the answers for a while, and stays below Riot's limits
+  for everybody together.
+
+      powershell -ExecutionPolicy Bypass -File relay\setup.ps1
+
+This needs Node.js and a free Cloudflare account. For a region other than NA change `REGION` in `relay\wrangler.toml` first. It
+prints one invite link for you and your friends, also kept in `relay\link.json`. The first tier list needs about an hour.
+
+The app used to be called AM-BUSH; the relay keeps that name in its address and header, so that running ones go on working.
+
+`-NewInvite` makes a new link and ends the old one; `-NewKey` changes the Riot key. A personal key is meant for a small private
+group: do not post the link or the app in public. `node tools/relay-test.mjs` checks the relay without Cloudflare.
+
+## Champion statistics
+
+The client only gives out the latest 20 matches of a player. Ambush.gg writes down what it sees in `%LOCALAPPDATA%\Ambush.gg\games`
+(up to 1,000 matches each), so the numbers get better the more often somebody is looked up.
+
+## Where the data comes from
+
+- the League client's local interface (rank, matches). Riot tolerates but does not support it, so a client update can break lookup;
+- the game's Live Client Data API on `127.0.0.1:2999`;
+- Data Dragon for names, prices and pictures, kept in `%LOCALAPPDATA%\Ambush.gg`.
+
+Ambush.gg reads no game memory and injects nothing. Riot asks makers of any tool that serves players to register it at
+https://developer.riotgames.com. Do that before giving Ambush.gg to others.
+
+## Building
+
+    cargo build --release      target\release\ambush.exe
+    cargo test --workspace
+
+`tools/mock.mjs` pretends to be the client and a running game, for working on Ambush.gg without League.
+
+Drawing, springs and colours come from [Smooth](https://github.com/fursonek/smooth); see `vendor/README.md`.
+
+Ambush.gg isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in
+producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.

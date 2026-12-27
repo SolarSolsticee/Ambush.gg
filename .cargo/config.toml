@@ -1,0 +1,6 @@
+# local.toml (not in git) can hold --remap-path-prefix flags, which keep the builder's folder names out of the program.
+include = [{ path = "local.toml", optional = true }]
+
+# Needs no Visual C++ files on the PC it runs on.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-Ctarget-feature=+crt-static"]

@@ -1,0 +1,619 @@
+//! The larger lists: one match, champions of a player, friends, and the tier list.
+use crate::insight::{badge, mine, notes_line, Mark};
+use crate::data::{self, Detail, Doing, Friend, Kind, LookupError, Match, Pic, Profile, Side, Story};
+use crate::live::{clock, signed, thousands};
+use crate::look::{style, Aligned, Pics};
+use crate::pages::{ago, empty, now_ms, rank_name, ratio, Act, Hit, Page, State};
+use crate::riot::{Board, WatchError};
+use crate::tiers::{self, Row};
+use smooth_compose::Painter;
+use smooth_shapes::color::{rgb, Color, Palette};
+use smooth_shapes::{rect, Rect};
+
+/// A match that is being looked at.
+pub struct Opened {
+    pub of: Match,
+    pub data: Option<Option<Detail>>,
+    pub story: Option<Option<Story>>,
+    /// Overview, one player, timeline.
+    pub part: u8,
+    /// Whom the second part is about.
+    pub seat: u32,
+}
+
+/// A game somebody is in right now.
+pub struct Watched {
+    pub name: String,
+    /// The page it was opened from.
+    pub on: Page,
+    pub id: u32,
+    pub data: Option<Result<Board, WatchError>>,
+}
+
+const SEAT: f32 = 70.0;
+const LINE: f32 = 42.0;
+const FRIEND: f32 = 60.0;
+const CHAMP: f32 = 50.0;
+const TIER: f32 = 42.0;
+const GAP: f32 = 6.0;
+pub const ROLE_NAMES: [&str; 6] = ["Top", "Jungle", "Mid", "Bot", "Support", "All"];
+pub const KINDS: [(Kind, &str); 4] = [(Kind::All, "All"), (Kind::Ranked, "Ranked"), (Kind::Normal, "Normal"), (Kind::Aram, "ARAM")];
+
+/// Small switches in a row; the chosen one is raised.
+pub fn segments(q: &mut Painter, well: Rect, names: &[&str], on: usize, p: &Palette, hits: &mut Vec<Hit>, act: impl Fn(usize) -> Act) {
+    q.fill(well, well.h / 2.0, p.well);
+    for (i, s) in well.inset(3.0, 3.0).columns(names.len(), 0.0).into_iter().enumerate() {
+        if i == on {
+            q.fill(s, s.h / 2.0, p.raised);
+        }
+        q.text(names[i], s, style(12.0, if i == on { 600 } else { 400 }, if i == on { p.text } else { p.dim }).center());
+        hits.push(Hit { at: s, radius: s.h / 2.0, act: act(i) });
+    }
+}
+/// Cuts the button off the left of `head`.
+pub fn back_button(q: &mut Painter, head: &mut Rect, p: &Palette, hits: &mut Vec<Hit>) {
+    let back = rect(head.x, head.y + 4.0, 84.0, 34.0);
+    q.fill(back, 17.0, p.card);
+    q.icon('\u{E72B}', rect(back.x + 6.0, back.y, 28.0, back.h), 11.0, p.text);
+    q.text("Back", rect(back.x + 34.0, back.y, 44.0, back.h), style(13.0, 500, p.text));
+    hits.push(Hit { at: back, radius: 17.0, act: Act::Back });
+    head.cut_left(100.0);
+}
+pub fn tier_colour(t: char) -> Color {
+    rgb(match t {
+        'S' => 0xf5a524,
+        'A' => 0x4ade80,
+        'B' => 0x60a5fa,
+        'C' => 0x9aa3b2,
+        _ => 0xb07a7a,
+    })
+}
+pub fn rate_colour(win: f32, p: &Palette) -> Color {
+    if win >= 0.5 {
+        p.good
+    } else {
+        p.bad
+    }
+}
+
+impl State {
+    pub fn champ(&self, id: i32) -> (String, String) {
+        self.names.champs.get(&id).cloned().unwrap_or((String::new(), "Unknown".into()))
+    }
+
+    // ---------- one match ----------
+
+    pub fn detail_height(&self, o: &Opened) -> f32 {
+        let Some(Some(d)) = &o.data else { return 340.0 };
+        if two_sides(o) && o.part == 1 {
+            return 52.0 + self.analysis_height(d, o);
+        }
+        if two_sides(o) && o.part == 2 {
+            return 52.0 + self.story_height(o);
+        }
+        let sides: f32 = d.sides.iter().map(|s| 78.0 + s.lines.len() as f32 * LINE).sum();
+        52.0 + sides + if matches!(o.story, Some(None)) || !two_sides(o) { 0.0 } else { 182.0 } + 20.0
+    }
+    pub fn paint_detail(&self, q: &mut Painter, mut r: Rect, o: &Opened, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let mut head = r.cut_top(52.0);
+        head.h = 42.0;
+        back_button(q, &mut head, p, hits);
+        if two_sides(o) {
+            let s = head.cut_right(300.0);
+            segments(q, rect(s.x, s.y + 4.0, s.w, 34.0), &["Overview", "Analysis", "Timeline"], o.part as usize, p, hits, |i| Act::Part(i as u8));
+            head.cut_right(12.0);
+        }
+        let m = &o.of;
+        q.text(&format!("{}   \u{00B7}   {}   \u{00B7}   {}", m.queue, clock(m.seconds as f64), ago(now_ms() - m.started - m.seconds as i64 * 1000)), head, style(14.0, 600, p.dim));
+        let d = match &o.data {
+            None => return empty(q, r, '\u{E895}', "Opening the match\u{2026}", "", p),
+            Some(None) => return empty(q, r, '\u{E783}', "The client could not open this match", "It may be too old, or League was closed.", p),
+            Some(Some(d)) => d,
+        };
+        if two_sides(o) && o.part == 1 {
+            return self.paint_analysis(q, r, o, d, p, pics, hits);
+        }
+        if two_sides(o) && o.part == 2 {
+            return self.paint_story(q, r, o, d, p, pics);
+        }
+        if two_sides(o) {
+            match &o.story {
+                Some(None) => {}
+                g => {
+                    let a = r.cut_top(170.0);
+                    r.cut_top(12.0);
+                    // From the side of the player whose history this is.
+                    let blue = d.sides.iter().find(|s| s.id == 100).is_some_and(|s| s.win == m.win);
+                    graph(q, a, g.as_ref().and_then(|g| g.as_ref()), blue, p);
+                }
+            }
+        }
+        let most = d.sides.iter().flat_map(|s| &s.lines).map(|l| l.damage).max().unwrap_or(1).max(1);
+        for s in &d.sides {
+            self.side(q, &mut r, d, s, m, most, p, pics, hits);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn side(&self, q: &mut Painter, r: &mut Rect, d: &Detail, s: &Side, m: &Match, most: u32, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let all = r.cut_top(66.0 + s.lines.len() as f32 * LINE);
+        r.cut_top(12.0);
+        q.fill(all, 20.0, p.card);
+        let mut a = all.inset(16.0, 8.0);
+        let mut head = a.cut_top(28.0);
+        let col = if s.win { p.good } else { p.bad };
+        q.text(if s.win { "Victory" } else { "Defeat" }, head.cut_left(70.0), style(14.0, 700, col));
+        let gold: u32 = s.lines.iter().map(|l| l.gold).sum();
+        let kills: u32 = s.lines.iter().map(|l| l.kda.0).sum();
+        let mut about = format!("{kills} kills  \u{00B7}  {} gold", thousands(gold as i64));
+        if s.towers + s.dragons + s.barons > 0 {
+            for (n, what) in [(s.towers, "tower"), (s.dragons, "dragon"), (s.barons, "baron")] {
+                about += &format!("  \u{00B7}  {n} {what}{}", if n == 1 { "" } else { "s" });
+            }
+        }
+        let mut x = head.right();
+        for b in s.bans.iter().rev() {
+            x -= 24.0;
+            let i = rect(x, head.cy() - 10.0, 20.0, 20.0);
+            pics.draw(q, &Pic::Champ(self.champ(*b).0), i, 6.0, p);
+            q.fill(i, 6.0, Color::BLACK.alpha(0.45));
+        }
+        if !s.bans.is_empty() {
+            q.text("Bans", rect(x - 40.0, head.y, 34.0, head.h), style(11.0, 400, p.faint).right());
+            x -= 44.0;
+        }
+        q.text(&about, rect(head.x, head.y, x - head.x, head.h), style(12.0, 400, p.dim));
+        // Columns from the right; the name gets the rest.
+        let wide = all.w > 800.0;
+        let items = if wide { 7.0 * 25.0 + 6.0 } else { 0.0 };
+        let two = d.sides.len() == 2;
+        let cols = [("Kills in", 54.0), ("Damage", if wide { 116.0 } else { 100.0 }), ("Gold", 52.0), ("CS", 42.0), ("Vision", 46.0)];
+        let mut t = a.cut_top(20.0);
+        t.cut_right(items);
+        for (n, w) in cols.iter().rev() {
+            q.text(n, t.cut_right(*w), style(11.0, 400, p.faint));
+        }
+        q.text("KDA", t.cut_right(96.0), style(11.0, 400, p.faint));
+        if two {
+            q.text("Score", t.cut_right(56.0), style(11.0, 400, p.faint).center());
+        }
+        for l in &s.lines {
+            let row = a.cut_top(LINE);
+            let mine = mine(d, m).is_some_and(|x| x.seat == l.seat);
+            let back = rect(all.x + 6.0, row.y + 1.0, all.w - 12.0, LINE - 2.0);
+            if mine {
+                q.fill(back, 13.0, p.accent.alpha(0.13));
+            }
+            let mut c = row;
+            let icon = c.cut_left(32.0);
+            let (key, name) = self.champ(l.champ);
+            pics.draw(q, &Pic::Champ(key), rect(icon.x, icon.cy() - 16.0, 32.0, 32.0), 10.0, p);
+            c.cut_left(10.0);
+            if wide {
+                let mut i = c.cut_right(items);
+                i.cut_left(6.0);
+                for k in l.items {
+                    let slot = i.cut_left(25.0);
+                    let slot = rect(slot.x + 2.0, slot.cy() - 11.5, 23.0, 23.0);
+                    if k == 0 {
+                        q.fill(slot, 7.0, p.track.alpha(p.track.a * 0.5));
+                    } else {
+                        pics.draw(q, &Pic::Item(k), slot, 7.0, p);
+                    }
+                }
+            }
+            q.text(&l.vision.to_string(), c.cut_right(46.0), style(13.0, 400, p.dim));
+            q.text(&l.cs.to_string(), c.cut_right(42.0), style(13.0, 400, p.text));
+            q.text(&thousands(l.gold as i64), c.cut_right(52.0), style(13.0, 400, p.text));
+            let mut dmg = c.cut_right(cols[1].1);
+            q.text(&thousands(l.damage as i64), dmg.cut_left(44.0), style(13.0, 400, p.text));
+            let bar = rect(dmg.x, dmg.cy() - 2.5, dmg.w - 12.0, 5.0);
+            q.fill(bar, 2.5, p.track);
+            q.fill(rect(bar.x, bar.y, (bar.w * l.damage as f32 / most as f32).max(5.0), 5.0), 2.5, col.alpha(0.8));
+            q.text(&format!("{:.0}%", s.part(l) * 100.0), c.cut_right(54.0), style(13.0, 400, p.text));
+            let mut k = c.cut_right(96.0);
+            k = rect(k.x, k.y + 3.0, k.w, LINE - 6.0);
+            q.text(&format!("{} / {} / {}", l.kda.0, l.kda.1, l.kda.2), k.cut_top(19.0), style(13.0, 600, p.text));
+            q.text(&ratio(l.kda.0, l.kda.1, l.kda.2), k, style(11.0, 400, p.dim));
+            if let Some(k) = Mark::of(d, l.seat).filter(|_| two) {
+                badge(q, c.cut_right(56.0), &k, p);
+            }
+            let mut n = rect(c.x, c.y + 3.0, c.w - 8.0, LINE - 6.0);
+            q.text(if l.name.is_empty() { &name } else { &l.name }, n.cut_top(19.0), style(13.0, 600, p.text));
+            q.text(&format!("{name}  \u{00B7}  Lv {}", l.level), n, style(11.0, 400, p.dim));
+            if two && s.lines.len() <= 5 {
+                hits.push(Hit { at: back, radius: 13.0, act: Act::Seat(l.seat) });
+            } else if !l.name.is_empty() {
+                hits.push(Hit { at: back, radius: 13.0, act: Act::Find(l.name.clone()) });
+            }
+        }
+    }
+
+    // ---------- champions ----------
+
+    pub fn champs_height(&self, d: &Profile) -> f32 {
+        40.0 + data::champions(d, self.kind).len().max(2) as f32 * (CHAMP + GAP) + 34.0
+    }
+    pub fn champs(&self, q: &mut Painter, mut r: Rect, d: &Profile, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let rows = data::champions(d, self.kind);
+        let n = rows.iter().map(|r| r.games).sum::<u32>();
+        let note = format!("From {n} matches Ambush.gg has seen. The client only shows the latest 20, so this grows each time you look.");
+        q.text(&note, r.cut_top(34.0), style(12.0, 400, p.faint));
+        if rows.is_empty() {
+            q.text("No matches of this kind yet.", r.cut_top(40.0), style(13.0, 400, p.dim));
+        }
+        for c in rows {
+            let a = r.cut_top(CHAMP);
+            r.cut_top(GAP);
+            q.fill(a, 15.0, p.card);
+            if let Some(role) = self.tiers.roles(c.champ).first() {
+                hits.push(Hit { at: a, radius: 15.0, act: Act::Champ(c.champ, *role) });
+            }
+            let mut l = a.inset(10.0, 7.0);
+            let (key, name) = self.champ(c.champ);
+            let icon = l.cut_left(36.0);
+            pics.draw(q, &Pic::Champ(key), icon, 11.0, p);
+            l.cut_left(12.0);
+            let mut m = l.cut_right(130.0);
+            if c.mastery.1 > 0 {
+                q.text(&format!("Mastery {}", c.mastery.0), m.cut_top(19.0), style(12.0, 600, p.text).right());
+                q.text(&format!("{} points", thousands(c.mastery.1 as i64)), m, style(11.0, 400, p.dim).right());
+            }
+            let name_w = (l.w * 0.26).max(110.0);
+            q.text(&name, l.cut_left(name_w), style(14.0, 600, p.text));
+            if c.games == 0 {
+                q.text("Not in the matches seen so far", l, style(12.0, 400, p.faint));
+                continue;
+            }
+            let win = c.wins as f32 / c.games as f32;
+            let two = |q: &mut Painter, mut a: Rect, t: &str, col: Color, b: &str| {
+                q.text(t, a.cut_top(19.0), style(13.0, 600, col));
+                q.text(b, a, style(11.0, 400, p.dim));
+            };
+            let w = l.w / 3.0;
+            let mut first = l.cut_left(w);
+            let ring = first.cut_left(36.0);
+            q.ring(ring.x + 14.0, ring.cy(), 11.0, 3.0, win, rate_colour(win, p), p.track);
+            two(q, first, &format!("{:.0}%", win * 100.0), rate_colour(win, p), &format!("{}W {}L", c.wins, c.games - c.wins));
+            let g = c.games as f32;
+            two(q, l.cut_left(w), &ratio(c.kda.0, c.kda.1, c.kda.2), p.text, &format!("{:.1} / {:.1} / {:.1}", c.kda.0 as f32 / g, c.kda.1 as f32 / g, c.kda.2 as f32 / g));
+            two(q, l, &format!("{:.1} CS/m", c.cs as f32 * 60.0 / c.secs.max(1) as f32), p.text, &format!("{:.0} per game", c.cs as f32 / g));
+        }
+    }
+
+    // ---------- friends ----------
+
+    pub fn friends_height(&self) -> f32 {
+        let Some(Ok(f)) = &self.friends else { return 420.0 };
+        if f.is_empty() {
+            return 420.0;
+        }
+        let playing = f.iter().filter(|f| matches!(f.doing, Doing::Playing(..))).count();
+        let rest = f.len() - playing;
+        let part = |n: usize, each: f32| if n == 0 { 0.0 } else { 36.0 + n.div_ceil(2) as f32 * (each + GAP) + 10.0 };
+        part(playing, 74.0) + part(rest, FRIEND) + 24.0
+    }
+    pub fn paint_friends(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let mut r = q.area();
+        let f = match &self.friends {
+            None => return empty(q, r, '\u{E895}', "Asking the client\u{2026}", "", p),
+            Some(Err(LookupError::NoClient)) => return empty(q, r, '\u{E7FC}', "League isn\u{2019}t open", "Open it and sign in to see what your friends are playing.", p),
+            Some(Err(_)) => return empty(q, r, '\u{E783}', "The client could not answer", "Ambush.gg tries again in a few seconds.", p),
+            Some(Ok(f)) if f.is_empty() => return empty(q, r, '\u{E716}', "Nobody is around", "Friends show up here when they are in League.", p),
+            Some(Ok(f)) => f,
+        };
+        let (playing, rest): (Vec<&Friend>, Vec<&Friend>) = f.iter().partition(|f| matches!(f.doing, Doing::Playing(..)));
+        let now = now_ms();
+        for (title, list, each) in [("In a game", playing, 74.0), ("Online", rest, FRIEND)] {
+            if list.is_empty() {
+                continue;
+            }
+            q.text(&format!("{title}  \u{00B7}  {}", list.len()), r.cut_top(36.0), style(14.0, 600, p.dim));
+            for pair in list.chunks(2) {
+                let cells = r.cut_top(each).columns(2, 10.0);
+                r.cut_top(GAP);
+                for (f, a) in pair.iter().zip(cells) {
+                    self.friend(q, a, f, now, p, pics);
+                    let name = format!("{}#{}", f.name, f.tag);
+                    let act = if matches!(f.doing, Doing::Playing(..)) { Act::Watch(name) } else { Act::Find(name) };
+                    hits.push(Hit { at: a, radius: 18.0, act });
+                }
+            }
+            r.cut_top(10.0);
+        }
+    }
+    fn friend(&self, q: &mut Painter, a: Rect, f: &Friend, now: i64, p: &Palette, pics: &mut Pics) {
+        q.fill(a, 18.0, p.card);
+        let mut r = a.inset(12.0, 11.0);
+        let icon = r.cut_left(r.h);
+        r.cut_left(12.0);
+        let (pic, line, dot) = match &f.doing {
+            Doing::Playing(c, mode, since) => {
+                let (key, name) = self.champ(*c);
+                let what = if *c > 0 { format!("{name}  \u{00B7}  {mode}") } else { mode.to_string() };
+                // A start in the future or yesterday means the clock is of no use.
+                let mins = (now - since) / 60_000;
+                if *since > 0 && (0..180).contains(&mins) {
+                    q.text(&format!("{mins} min"), r.cut_right(56.0), style(14.0, 600, p.good).right());
+                }
+                (if key.is_empty() { Pic::Face(f.icon) } else { Pic::Champ(key) }, what, p.good)
+            }
+            Doing::Picking => (Pic::Face(f.icon), "Champion select".into(), p.warn),
+            Doing::Waiting => (Pic::Face(f.icon), "In a lobby or queue".into(), p.warn),
+            Doing::Online => (Pic::Face(f.icon), "Online".into(), p.accent),
+            Doing::Away => (Pic::Face(f.icon), "Away".into(), p.faint),
+        };
+        pics.draw(q, &pic, icon, 13.0, p);
+        let mut top = rect(r.x, r.cy() - 20.0, r.w, 21.0);
+        if let Some(k) = f.rank.as_ref().filter(|_| r.w > 190.0) {
+            q.text(&rank_name(k), top.cut_right(92.0), style(11.0, 400, p.faint).right());
+        }
+        q.text(&f.name, top, style(14.0, 600, p.text));
+        q.circle(r.x + 3.5, r.cy() + 11.0, 3.5, dot);
+        q.text(&line, rect(r.x + 14.0, r.cy() + 1.0, r.w - 14.0, 20.0), style(12.0, 400, p.dim));
+    }
+
+    // ---------- a game somebody is in ----------
+
+    pub fn watched_height(&self, w: &Watched) -> f32 {
+        match &w.data {
+            Some(Ok(b)) if b.sides.len() == 2 => 56.0 + 44.0 + b.sides.iter().map(|s| s.len()).max().unwrap_or(0) as f32 * (SEAT + GAP) + 60.0,
+            Some(Ok(b)) => 56.0 + b.sides.iter().map(|s| 44.0 + s.len() as f32 * (SEAT + GAP)).sum::<f32>() + 60.0,
+            _ => 440.0,
+        }
+    }
+    pub fn paint_watched(&self, q: &mut Painter, w: &Watched, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let mut r = q.area();
+        let mut head = r.cut_top(56.0);
+        head.h = 42.0;
+        let pill = |q: &mut Painter, hits: &mut Vec<Hit>, b: Rect, s: &str, act: Act| {
+            q.fill(b, 17.0, p.card);
+            q.text(s, b, style(13.0, 500, p.text).center());
+            hits.push(Hit { at: b, radius: 17.0, act });
+        };
+        back_button(q, &mut head, p, hits);
+        pill(q, hits, rect(head.right() - 88.0, head.y + 4.0, 88.0, 34.0), "Refresh", Act::Again);
+        pill(q, hits, rect(head.right() - 178.0, head.y + 4.0, 82.0, 34.0), "Profile", Act::Find(w.name.clone()));
+        let mut title = rect(head.x, head.y, head.w - 190.0, head.h);
+        let short = w.name.split('#').next().unwrap_or("");
+        let b = match &w.data {
+            Some(Ok(b)) => b,
+            other => {
+                q.text(short, title, style(15.0, 600, p.text));
+                let (icon, a, t) = match other {
+                    None => ('\u{E895}', "Finding the game\u{2026}", ""),
+                    Some(Err(WatchError::NoKey)) => ('\u{E8D7}', "Connect to see both teams", "Copy the invite link of your group, or a Riot key of your own, then:"),
+                    Some(Err(WatchError::BadKey)) => ('\u{E8D7}', "Riot doesn\u{2019}t know this key", "It ended or was replaced. Sign in at developer.riotgames.com, press Regenerate, copy it, then:"),
+                    Some(Err(WatchError::BadInvite)) => ('\u{E8D7}', "This invite no longer works", "Ask whoever runs your group for the new link, copy it, then:"),
+                    Some(Err(WatchError::NoGame)) => ('\u{E7FC}', "No game to show", "They are not playing, or it is a mode that Riot doesn\u{2019}t show."),
+                    Some(Err(WatchError::NoRegion)) => ('\u{E7FC}', "Open League first", "Ambush.gg has to know your region."),
+                    Some(Err(WatchError::Busy)) => ('\u{E823}', "Too many requests", "Riot allows 100 in two minutes. Try again in a moment."),
+                    _ => ('\u{E783}', "Riot could not answer", "Try again in a moment."),
+                };
+                empty(q, r, icon, a, t, p);
+                if matches!(other, Some(Err(WatchError::NoKey | WatchError::BadKey | WatchError::BadInvite))) {
+                    self.paste_button(q, r, p, hits);
+                }
+                return;
+            }
+        };
+        let mins = (now_ms() - b.since) / 60_000;
+        let time = if b.since > 0 && (0..300).contains(&mins) { format!("{mins} min") } else { "Loading".into() };
+        let nw = q.measure(short, 15.0, 600) + 16.0;
+        q.text(short, title.cut_left(nw.min(title.w * 0.6)), style(15.0, 600, p.text));
+        q.text(&format!("{}  \u{00B7}  {time}", b.mode), title, style(13.0, 400, p.dim));
+
+        let two = b.sides.len() == 2;
+        let mut cols = if two { r.columns(2, 12.0) } else { vec![r] };
+        for (i, side) in b.sides.iter().enumerate() {
+            let c = &mut cols[if two { i } else { 0 }];
+            let mut top = c.cut_top(44.0);
+            let name = if two { ["Their team", "Opponents"][i].to_string() } else { format!("Team {}", i + 1) };
+            q.text(&name, top, style(14.0, 600, if i == 0 { p.good } else { p.bad }));
+            for ban in b.bans.get(i).into_iter().flatten().rev() {
+                let s = top.cut_right(24.0);
+                let s = rect(s.x, s.cy() - 10.0, 20.0, 20.0);
+                pics.draw(q, &Pic::Champ(self.champ(*ban).0), s, 6.0, p);
+                q.fill(s, 6.0, Color::BLACK.alpha(0.45));
+            }
+            if b.bans.get(i).is_some_and(|b| !b.is_empty()) {
+                q.text("Bans", top.cut_right(38.0), style(11.0, 400, p.faint));
+            }
+            for s in side {
+                let a = c.cut_top(SEAT);
+                c.cut_top(GAP);
+                q.fill(a, 15.0, if s.me { p.accent.alpha(0.13) } else { p.card });
+                let mut l = a.inset(9.0, 7.0);
+                let line = l.cut_bottom(18.0);
+                if let Some(Some(d)) = self.scouted.get(&s.name) {
+                    notes_line(q, rect(line.x + 2.0, line.y, line.w - 4.0, line.h), d, s.champ, true, p);
+                }
+                let (key, champ) = self.champ(s.champ);
+                let icon = l.cut_left(38.0);
+                pics.draw(q, &Pic::Champ(key), icon, 11.0, p);
+                l.cut_left(10.0);
+                let mut k = l.cut_right(118.0);
+                let (up, down) = match &s.rank {
+                    None => ("\u{2026}".to_string(), String::new()),
+                    Some(None) if s.name.is_empty() => (String::new(), String::new()),
+                    Some(None) => ("Unranked".into(), String::new()),
+                    Some(Some(o)) => {
+                        let n = o.wins + o.losses;
+                        (format!("{}  {} LP", rank_name(o), o.league_points), if n > 0 { format!("{:.0}% of {n}", o.wins as f32 * 100.0 / n as f32) } else { String::new() })
+                    }
+                };
+                if down.is_empty() {
+                    q.text(&up, k, style(12.0, 400, p.faint).right());
+                } else {
+                    q.text(&up, k.cut_top(19.0), style(12.0, 600, p.text).right());
+                    q.text(&down, k, style(11.0, 400, p.dim).right());
+                }
+                q.text(if s.name.is_empty() { "Hidden player" } else { &s.name }, l.cut_top(19.0), style(13.0, 600, if s.name.is_empty() { p.dim } else { p.text }));
+                q.text(&champ, l, style(11.0, 400, p.dim));
+                if !s.name.is_empty() {
+                    hits.push(Hit { at: a, radius: 15.0, act: Act::Find(s.name.clone()) });
+                }
+            }
+        }
+    }
+    /// Below what `empty` says.
+    fn paste_button(&self, q: &mut Painter, r: Rect, p: &Palette, hits: &mut Vec<Hit>) {
+        let b = rect(r.cx() - 66.0, r.y + 204.0, 132.0, 36.0);
+        q.fill(b, 18.0, p.accent);
+        q.text("Paste it", b, style(13.0, 600, p.on_accent).center());
+        hits.push(Hit { at: b, radius: 18.0, act: Act::PasteKey });
+        q.text(self.key_note, rect(r.x, b.bottom() + 10.0, r.w, 22.0), style(12.0, 400, p.warn).center());
+    }
+
+    // ---------- tiers ----------
+
+    pub fn tiers_height(&self) -> f32 {
+        if let Some((c, role)) = self.build {
+            return self.build_height(c, role);
+        }
+        let n = self.tiers.list(self.role).len();
+        if n == 0 {
+            420.0
+        } else {
+            110.0 + n as f32 * (TIER + 4.0) + 24.0
+        }
+    }
+    pub fn paint_tiers(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        use tiers::State::*;
+        let mut r = q.area();
+        if let Some((c, role)) = self.build {
+            return self.paint_build(q, r, c, role, false, p, pics, hits);
+        }
+        let mut top = r.cut_top(44.0);
+        segments(q, rect(top.x, top.y + 2.0, 440.0, 34.0), &ROLE_NAMES, self.role as usize, p, hits, |i| Act::Role(i as u8));
+        let t = &self.tiers;
+        let doing = match self.tier_state {
+            NoKey => "Not connected",
+            Shared => "Shared by your group",
+            BadInvite => "Invite not accepted",
+            Off => "Paused",
+            NoRegion => "Waiting for League",
+            Checking => "Checking the key\u{2026}",
+            Working => "Gathering\u{2026}",
+            Waiting => "Waiting for Riot",
+            BadKey => "Key not accepted",
+            Done => "Up to date",
+        };
+        top.cut_left(450.0);
+        q.text(doing, rect(top.x, top.y + 2.0, top.w, 34.0), style(12.0, 500, if matches!(self.tier_state, BadKey | BadInvite) { p.bad } else { p.dim }).right());
+        let rows = t.list(self.role);
+        if rows.is_empty() {
+            let (a, b) = match self.tier_state {
+                NoKey => ("Connect to see the tier list", "Copy the invite link of your group, or a Riot key of your own, then:"),
+                BadInvite => ("This invite no longer works", "Ask whoever runs your group for the new link, copy it, then:"),
+                Shared => ("Nothing here yet", "The relay has just started counting. Give it about an hour."),
+                BadKey => ("Riot doesn\u{2019}t know this key", "It ended or was replaced. Sign in at developer.riotgames.com, press Regenerate, copy it, then:"),
+                Checking => ("Checking the key\u{2026}", ""),
+                Waiting => ("Riot isn\u{2019}t answering", "It may be busy. Ambush.gg tries again within two minutes."),
+                Off => ("Gathering is paused", "Switch it on in the settings."),
+                NoRegion => ("Open League once", "Ambush.gg has to know which region to look at."),
+                _ => ("Counting matches\u{2026}", "A champion shows up after 20 games in a role. Give it about an hour for a first picture."),
+            };
+            empty(q, r, '\u{E9D2}', a, b, p);
+            if matches!(self.tier_state, NoKey | BadKey | BadInvite) {
+                self.paste_button(q, r, p, hits);
+            } else if t.matches > 0 {
+                q.text(&format!("{} matches of patch {} so far", t.matches, t.patch), rect(r.x, r.y + 204.0, r.w, 24.0), style(13.0, 600, p.accent).center());
+            }
+            return;
+        }
+        q.text(&format!("Patch {}  \u{00B7}  {}  \u{00B7}  Master+ Solo queue  \u{00B7}  {} matches counted", t.patch, t.region, t.matches), r.cut_top(28.0), style(12.0, 400, p.faint));
+        let cols = |r: Rect| {
+            let mut c = rect(r.x + 14.0, r.y, r.w - 28.0, r.h);
+            let tier = c.cut_left(44.0);
+            let name = c.cut_left(c.w * 0.40);
+            let mut v = c.columns(4, 0.0);
+            v.insert(0, name);
+            v.insert(0, tier);
+            v
+        };
+        let head = cols(r.cut_top(26.0));
+        for (c, n) in head.iter().zip(["Tier", "Champion", "Win rate", "Pick rate", "Ban rate", "Games"]) {
+            q.text(n, *c, style(11.0, 400, p.faint));
+        }
+        for row in rows {
+            let a = r.cut_top(TIER);
+            r.cut_top(4.0);
+            hits.push(Hit { at: a, radius: 13.0, act: Act::Champ(row.champ, row.role) });
+            if q.sees(a) {
+                self.tier_row(q, a, &cols(a), &row, p, pics);
+            }
+        }
+    }
+    fn tier_row(&self, q: &mut Painter, a: Rect, c: &[Rect], row: &Row, p: &Palette, pics: &mut Pics) {
+        q.fill(a, 13.0, p.card);
+        let col = tier_colour(row.tier);
+        let b = rect(c[0].x, a.cy() - 13.0, 26.0, 26.0);
+        q.fill(b, 9.0, col.alpha(0.2));
+        q.text(&row.tier.to_string(), b, style(14.0, 700, if p.dark { col } else { col.mix(Color::BLACK, 0.4) }).center());
+        let (key, name) = self.champ(row.champ);
+        pics.draw(q, &Pic::Champ(key), rect(c[1].x, a.cy() - 15.0, 30.0, 30.0), 10.0, p);
+        let mut n = rect(c[1].x + 42.0, a.y, c[1].w - 46.0, a.h);
+        let w = q.measure(&name, 14.0, 600) + 10.0;
+        q.text(&name, n.cut_left(w), style(14.0, 600, p.text));
+        q.text(ROLE_NAMES[row.role as usize], n, style(11.0, 400, p.faint));
+        let pct = |v: f32| format!("{:.1}%", v * 100.0);
+        q.text(&pct(row.win), c[2], style(14.0, 600, rate_colour(row.win, p)));
+        q.text(&pct(row.pick), c[3], style(13.0, 400, p.text));
+        q.text(&pct(row.ban), c[4], style(13.0, 400, p.text));
+        q.text(&row.games.to_string(), c[5], style(13.0, 400, p.dim));
+    }
+}
+
+fn two_sides(o: &Opened) -> bool {
+    matches!(&o.data, Some(Some(d)) if d.sides.len() == 2 && d.sides.iter().all(|s| s.lines.len() <= 5))
+}
+
+/// The gold lead over time: above the middle is good.
+fn graph(q: &mut Painter, a: Rect, story: Option<&Story>, blue: bool, p: &Palette) {
+    q.fill(a, 20.0, p.card);
+    let mut r = a.inset(18.0, 12.0);
+    let mut top = r.cut_top(20.0);
+    q.text("Gold lead", top.cut_left(120.0), style(12.0, 400, p.dim));
+    let Some(story) = story else {
+        q.text("Loading\u{2026}", r, style(12.0, 400, p.faint).center());
+        return;
+    };
+    let v: Vec<i64> = story.lead.iter().map(|g| if blue { *g } else { -g }).collect();
+    let (hi, lo) = (v.iter().max().copied().unwrap_or(0).max(0), v.iter().min().copied().unwrap_or(0).min(0));
+    q.text(&format!("Best {}   Worst {}", signed(hi), signed(lo)), top, style(12.0, 400, p.dim).right());
+    let foot = r.cut_bottom(16.0);
+    r.cut_top(4.0);
+    let most = hi.max(-lo).max(500) as f32;
+    let mid = r.cy();
+    q.fill(rect(r.x, mid - 0.5, r.w, 1.0), 0.5, p.line);
+    let half = r.h / 2.0;
+    // The same line twice, each time with only one half to be seen.
+    for (up, col) in [(true, p.good), (false, p.bad)] {
+        let part = rect(r.x - 3.0, if up { r.y - 3.0 } else { mid }, r.w + 6.0, half + 3.0);
+        let line: Vec<f32> = v.iter().map(|g| 0.5 + *g as f32 / most / 2.0).collect();
+        q.clip(part);
+        q.chart(r, &line, 2.0, col, false);
+        q.unclip();
+    }
+    // What the lead came from: ours above, theirs below.
+    let mins = v.len() - 1;
+    for e in &story.events {
+        if let data::What::Big(name) = &e.what {
+            let x = r.x + r.w * (e.secs as f32 / 60.0 / mins as f32).min(1.0);
+            let ours = e.blue == blue;
+            let huge = name.starts_with("Baron") || name.starts_with("Elder");
+            let col = if name.contains("Drake") || name.contains("Dragon") { rgb(0xfb923c) } else if huge { rgb(0xe879f9) } else if name.contains("ower") || name.starts_with("Inhib") { p.dim } else { rgb(0xa78bfa) };
+            q.circle(x, if ours { r.y - 1.0 } else { r.bottom() + 1.0 }, if huge { 4.0 } else { 2.8 }, col);
+        }
+    }
+    let mut key = rect(a.x + 100.0, a.y + 12.0, 300.0, 20.0);
+    for (n, col) in [("Dragons", rgb(0xfb923c)), ("Baron", rgb(0xe879f9)), ("Towers", p.dim)] {
+        let w = q.measure(n, 11.0, 400) + 26.0;
+        let c = key.cut_left(w);
+        q.circle(c.x + 4.0, c.cy(), 2.8, col);
+        q.text(n, rect(c.x + 11.0, c.y, w, c.h), style(11.0, 400, p.faint));
+    }
+    q.text("0", foot, style(10.0, 400, p.faint));
+    q.text(&format!("{mins} min"), foot, style(10.0, 400, p.faint).right());
+    q.text(&format!("{} min", mins / 2), foot, style(10.0, 400, p.faint).center());
+}

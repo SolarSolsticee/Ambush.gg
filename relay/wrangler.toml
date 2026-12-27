@@ -1,0 +1,20 @@
+name = "am-bush-relay"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+[vars]
+# Whose ranked matches are counted: NA, EUW, EUNE, KR, BR, LAN, LAS, OCE, TR, RU, JP, ME, SG, TW or VN.
+REGION = "NA"
+
+# Makes sure every ten minutes that the counting is still going.
+[triggers]
+crons = ["*/10 * * * *"]
+
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "Gate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Gate"]
