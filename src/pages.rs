@@ -4,6 +4,7 @@ use crate::live::{clock, signed, thousands, Game, Seat, LANE_NAMES};
 use crate::look::{style, Aligned, Pics};
 use crate::overlay::{colour, say};
 use crate::tiers::{self, Tiers};
+use crate::update;
 use crate::insight::{badge, notes_line, Mark, Versus};
 use crate::views::{segments, Opened, Watched, KINDS};
 use smooth_compose::Painter;
@@ -53,6 +54,9 @@ pub enum Act {
     DropInvite,
     Collect,
     Share,
+    /// Restart into the new version.
+    Renew,
+    Install,
     StartMenu,
     /// A part of an opened match, and one of its players.
     Part(u8),
@@ -141,6 +145,8 @@ pub struct State {
     pub friends: Option<Result<Vec<Friend>, LookupError>>,
     pub tiers: Arc<Tiers>,
     pub tier_state: tiers::State,
+    /// A newer version that lies ready; empty if there is none.
+    pub update: String,
     pub role: u8,
     pub has_key: bool,
     pub has_invite: bool,
@@ -202,7 +208,7 @@ impl State {
             },
             Page::Friends => self.friends_height(),
             Page::Tiers => self.tiers_height(),
-            Page::Settings => 1000.0 + 2.0 * (64.0 + GAP),
+            Page::Settings => 1000.0 + 3.0 * (64.0 + GAP),
         }
     }
     pub fn paint(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
@@ -538,6 +544,22 @@ impl State {
         label(q, c, "Gather matches", "Counts Master+ games in the background. Needs a Riot key", p);
         toggle(q, c, self.cfg.collect, p);
         hits.push(Hit { at: c, radius: 16.0, act: Act::Collect });
+        let c = r.cut_top(64.0);
+        r.cut_top(GAP);
+        let installed = update::installed();
+        let ready = format!("{} is ready and starts by itself when you close the window", self.update);
+        let (about, button) = match (installed, self.update.is_empty()) {
+            (false, _) => ("This copy stays as it is. Install it to get new versions by themselves", Some(("Install", Act::Install))),
+            (_, true) => ("New versions are installed by themselves", None),
+            _ => (&ready[..], Some(("Restart", Act::Renew))),
+        };
+        label(q, c, &format!("Version {}", update::version()), about, p);
+        if let Some((name, act)) = button {
+            let b = rect(c.right() - 118.0, c.cy() - 17.0, 100.0, 34.0);
+            q.fill(b, 17.0, p.accent);
+            q.text(name, b, style(13.0, 600, p.on_accent).center());
+            hits.push(Hit { at: b, radius: 17.0, act });
+        }
         r.cut_top(12.0);
         q.text("The overlay needs League\u{2019}s window mode set to Borderless or Windowed.", r.cut_top(22.0), style(12.0, 400, p.faint));
         let legal = "Ambush.GG isn\u{2019}t endorsed by Riot Games and doesn\u{2019}t reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";

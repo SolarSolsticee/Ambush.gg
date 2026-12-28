@@ -5,11 +5,17 @@ and objective timers. One Rust program drawn by the Windows compositor. No brows
 
 ## Using it
 
-Run `ambush.exe`. Closing the window keeps it in the tray, so the overlay works; quit it from the tray icon.
+Run `Ambush.GG-Setup.exe` from the [releases](https://github.com/SolarSolsticee/Ambush.gg/releases/latest). It installs for you alone, without
+administrator rights, and starts the app. It is not signed, so Windows may ask first: *More info*, then *Run anyway*. Remove it like any other app
+under *Settings → Apps*. The setup is the same program as `ambush.exe`; that one also runs from any folder without being installed.
+
+**Updates**: an installed copy asks GitHub for a new version when it starts and every six hours, checks its SHA-256, and changes over once the window is closed
+and no game is running. *Settings* shows the version and can restart into the new one at once. Loose copies are not updated.
+
+Closing the window keeps it in the tray, so the overlay works; quit it from the tray icon.
 `ambush.exe --tray` starts it without the window.
 
-The first start puts *Ambush.GG* into the Start menu, so Windows search finds it. Put the exe where it is to stay before that;
-*Settings → Show in Windows search* takes the entry away again.
+The first start puts *Ambush.GG* into the Start menu, so Windows search finds it. *Settings → Show in Windows search* takes the entry away again.
 
 | | |
 |---|---|
@@ -43,8 +49,11 @@ With *Animation effects* off in Windows, everything arrives at once. The composi
 
 ## The tier list and live games
 
-Nobody gives out finished win rates for free, so Ambush.GG counts them: ranked Solo games of the current patch, played by
-Challenger, Grandmaster and Master players of your region, through Riot's official API.
+Nobody gives out finished win rates for free, so Ambush.GG counts them: ranked Solo games of the current patch in your region, through Riot's official API.
+
+**Emerald+**, **Diamond 4+**, **Diamond 2+** and **Master+** can be chosen above the tier list and every build. Each is that rank and everything above.
+A match belongs to the rank of the player it was found through; ranked games pair similar ranks, but not always equal ones. The choice
+needs an invite: with a key of your own the app counts Master+ only.
 
 There are two ways in, both under *Settings*:
 
@@ -71,7 +80,7 @@ Riot does not allow a key inside a program that is given to others. So `relay/` 
       powershell -ExecutionPolicy Bypass -File relay\setup.ps1
 
 This needs Node.js and a free Cloudflare account. For a region other than NA change `REGION` in `relay\wrangler.toml` first. It
-prints one invite link for you and your friends, also kept in `relay\link.json`. The first tier list needs about an hour.
+prints one invite link for you and your friends, also kept in `relay\link.json`. A list shows up once it has 300 matches, which takes an hour or more.
 
 The app used to be called AM-BUSH; the relay keeps that name in its address and header, so that running ones go on working.
 
@@ -110,6 +119,9 @@ https://developer.riotgames.com. Do that before giving Ambush.GG to others.
 
     cargo build --release      target\release\ambush.exe
     cargo test --workspace
+
+To release: raise `version` in `Cargo.toml`, build once, commit, and push a tag with the same number (`git tag v1.1`, `git push origin main v1.1`).
+GitHub then tests, builds and publishes the setup (`.github/workflows/release.yml`).
 
 `tools/mock.mjs` pretends to be the client and a running game, for working on Ambush.GG without League.
 

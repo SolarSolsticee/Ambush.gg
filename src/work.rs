@@ -37,6 +37,8 @@ pub enum News {
     /// The champion being picked right now, and the role.
     Picking(Option<(i32, u8)>),
     Friends(std::result::Result<Vec<Friend>, LookupError>),
+    /// This version lies ready for the next start.
+    Update(String),
     Tiers(Option<Arc<Tiers>>, tiers::State),
     Watch(u32, std::result::Result<Board, WatchError>),
 }
@@ -163,6 +165,8 @@ impl Work {
         let (p, o, n) = (post.clone(), orders.clone(), names.clone());
         std::thread::spawn(move || tiers::gather(o, n, |t, s| p.send(News::Tiers(t, s))));
 
+        let p = post.clone();
+        crate::update::look_out(move |v| p.send(News::Update(v)));
         let again = post.clone();
         let seen = Arc::new(AtomicBool::new(false));
         let s = seen.clone();

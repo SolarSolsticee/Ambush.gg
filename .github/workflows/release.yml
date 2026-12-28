@@ -1,0 +1,29 @@
+# Pushing a tag like v1.1 builds the setup and publishes it. Installed copies find it there by themselves.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag has to be the version of the program
+        shell: bash
+        run: |
+          version=$(sed -n '/^\[package\]/,/^\[dep/s/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r')
+          tag="${GITHUB_REF_NAME#v}"
+          [ "$tag" = "$version" ] || [ "$tag.0" = "$version" ] || { echo "tag $tag, but Cargo.toml says $version"; exit 1; }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp target/release/ambush.exe Ambush.GG-Setup.exe
+          gh release create "$GITHUB_REF_NAME" Ambush.GG-Setup.exe --title "Ambush.GG ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag

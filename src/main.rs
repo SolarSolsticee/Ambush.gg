@@ -11,6 +11,7 @@ mod riot;
 mod shortcut;
 mod stage;
 mod tiers;
+mod update;
 mod views;
 mod work;
 
@@ -62,6 +63,8 @@ fn class_over() -> PCWSTR {
 }
 const WM_TRAY: u32 = WM_APP + 2;
 const WM_WAKE: u32 = WM_APP + 3;
+/// A setup asks the running program to make room.
+const WM_LEAVE: u32 = WM_APP + 4;
 const TICK: usize = 1;
 /// Asks what the friends are doing, while somebody looks.
 const FRIENDS: usize = 2;
@@ -80,6 +83,8 @@ const WIDEST: f32 = 900.0;
 /// Calls that make Windows send messages back at once; they wait until the state is free again.
 enum Later {
     Show(HWND, SHOW_WINDOW_CMD),
+    /// Make place for the new version; true: without a window.
+    Renew(HWND, bool),
     Quit(HWND),
 }
 
@@ -151,6 +156,12 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
                     tray(h, NIM_DELETE);
                     PostQuitMessage(0);
                 }
+                Later::Renew(h, hidden) => {
+                    if update::renew(hidden) {
+                        tray(h, NIM_DELETE);
+                        PostQuitMessage(0);
+                    }
+                }
             }
         }
     }
@@ -158,6 +169,9 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 fn main() -> Result<()> {
+    if update::first() {
+        return Ok(());
+    }
     unsafe {
         if let Ok(h) = FindWindowW(class(), PCWSTR::null()) {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -316,7 +330,7 @@ impl App {
                 caret,
                 overlay,
                 work,
-                st: State { page: Page::Players, field, look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default() },
+                st: State { page: Page::Players, field, look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: String::new() },
                 pics: Pics::default(),
                 palette,
                 motion,
@@ -787,6 +801,12 @@ impl App {
                 self.change(|s| s.role = r);
                 self.scroll_to(0.0, true);
             }
+            Act::Renew => self.later.push(Later::Renew(self.hwnd, false)),
+            Act::Install => {
+                if update::settle() {
+                    self.later.push(Later::Quit(self.hwnd));
+                }
+            }
             Act::Rank(r) => {
                 self.set(|c| c.rank = r);
                 self.work.rank(r);
@@ -957,6 +977,12 @@ impl App {
         }
         self.tick();
     }
+    /// A new version starts when nobody would notice.
+    fn renew_unseen(&mut self) {
+        if !self.visible && self.st.game.is_none() && !self.st.update.is_empty() {
+            self.later.push(Later::Renew(self.hwnd, true));
+        }
+    }
     fn close(&mut self) {
         if self.st.moving {
             self.place(false);
@@ -965,6 +991,7 @@ impl App {
         self.work.seen.store(false, std::sync::atomic::Ordering::Relaxed);
         self.follow_friends();
         self.later.push(Later::Show(self.hwnd, SW_HIDE));
+        self.renew_unseen();
         // Give back what only the window needed.
         self.settle();
         self.icons[LOGO].hop(false, 0.0, &self.motion);
@@ -1080,6 +1107,11 @@ impl App {
                     whole |= first && self.st.page == Page::Friends;
                     page |= self.st.page == Page::Friends;
                 }
+                News::Update(v) => {
+                    self.st.update = v;
+                    page |= self.st.page == Page::Settings;
+                    self.renew_unseen();
+                }
                 News::Tiers(t, s) => {
                     if let Some(t) = t {
                         self.st.tiers = t;
@@ -1101,6 +1133,7 @@ impl App {
                     }
                     self.st.game = g;
                     if changed {
+                        self.renew_unseen();
                         self.paint_chrome();
                         whole |= self.st.page == Page::Live;
                     }
@@ -1430,6 +1463,10 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
                 WM_RBUTTONUP => menu(h),
                 _ => {}
             }
+            return zero;
+        }
+        WM_LEAVE => {
+            with(|a| a.later.push(Later::Quit(h)));
             return zero;
         }
         WM_CLOSE => {
