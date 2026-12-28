@@ -112,7 +112,7 @@ function game(url) {
 const build = (r, x) => ({ ...Object.fromEntries([[3071, 3153, 3065], [3078, 3053, 3143], [3157, 3089, 3135], [3031, 3094, 3036], [3190, 3107, 3504]][r].concat([[3047, 3111], [3047, 3006], [3020, 3158], [3006, 3006], [3158, 3111]][r][x < 0.7 ? 0 : 1], x < 0.5 ? 3026 : 3102).map((id, i) => ["item" + i, id])), summoner1Id: [14, 11, 14, 21, 3][r], summoner2Id: x < 0.8 ? 4 : 6,
   perks: { statPerks: { offense: 5008, flex: 5008, defense: 5001 }, styles: x < 0.6 ? [{ style: 8100, selections: [8112, 8139, 8138, 8135].map((perk) => ({ perk })) }, { style: 8200, selections: [8226, 8210].map((perk) => ({ perk })) }] : [{ style: 8000, selections: [8010, 9111, 9104, 8299].map((perk) => ({ perk })) }, { style: 8400, selections: [8473, 8451].map((perk) => ({ perk })) }] } });
 // Riot's API: 40 players, 800 matches, and champions that are not equally good.
-const pool = { TOP: [122, 86, 24, 114, 266, 54, 516, 58], JUNGLE: [64, 254, 9, 141, 121, 60, 234, 11], MIDDLE: [103, 238, 157, 61, 112, 134, 1, 4], BOTTOM: [222, 51, 145, 81, 202, 498, 21, 67], UTILITY: [412, 117, 53, 111, 16, 43, 25, 89] };
+const pool = { TOP: [122, 86, 24, 114, 266, 54, 516, 64], JUNGLE: [64, 254, 9, 141, 121, 60, 234, 11], MIDDLE: [103, 238, 157, 61, 112, 64, 1, 117], BOTTOM: [222, 51, 145, 81, 202, 498, 21, 67], UTILITY: [412, 117, 53, 111, 16, 43, 25, 89] };
 let old = 0;
 const tiers = ["DIAMOND", "MASTER", "EMERALD", "GRANDMASTER", "PLATINUM"];
 function riot(url, q) {

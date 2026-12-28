@@ -330,7 +330,7 @@ impl App {
                 caret,
                 overlay,
                 work,
-                st: State { page: Page::Players, field, look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: String::new() },
+                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: String::new() },
                 pics: Pics::default(),
                 palette,
                 motion,
@@ -421,7 +421,11 @@ impl App {
     fn paint_chrome(&mut self) {
         let (w, p, k) = (self.size.0, self.palette, self.scale);
         let mut hits = vec![];
-        let segs = rect((w / 2.0 - 246.0).max(112.0), 12.0, 492.0, 34.0);
+        let segs = {
+            // Between the name and the buttons.
+            let wide = 570f32.min(w - 284.0);
+            rect((w / 2.0 - wide / 2.0).max(152.0), 12.0, wide, 34.0)
+        };
         let max = unsafe { IsZoomed(self.hwnd) }.as_bool();
         let _ = self.chrome.paint(w, TITLE, k, |q| {
             if w > 620.0 {
@@ -462,7 +466,7 @@ impl App {
 
     fn paint_page(&mut self) {
         let (x, w) = self.column();
-        let h = self.st.height().max(self.view() - 12.0);
+        let h = self.st.height(w).max(self.view() - 12.0);
         if (w, h) != self.painted {
             // What unfolds shows parts of a page that is no longer like that.
             self.unroll();
@@ -524,12 +528,12 @@ impl App {
         let _ = self.lifts[i].paint(left, self.painted, self.scale, |q| st.paint(q, &p, pics, &mut vec![]));
     }
     fn place_caret(&mut self) {
-        let show = self.st.page == Page::Players && self.st.field.focus && !self.st.field.all;
-        let _ = self.caret.visual.SetIsVisible(show);
-        if show {
+        let before = self.st.line().filter(|f| f.focus && !f.all).map(|f| f.before());
+        let _ = self.caret.visual.SetIsVisible(before.is_some());
+        if let Some(before) = before {
             let (x, w) = self.column();
             let r = field_inner(w);
-            let dx = self.gfx.shared.measure(&self.st.field.before(), FIELD_TEXT, 400, None).0;
+            let dx = self.gfx.shared.measure(&before, FIELD_TEXT, 400, None).0;
             let _ = self.caret.place(rect(x + r.x + dx.min(r.w), r.cy() - 9.0, 1.5, 18.0).scale(self.scale));
         }
     }
@@ -591,7 +595,7 @@ impl App {
     }
 
     fn scroll_to(&mut self, y: f32, smooth: bool) {
-        let most = (self.st.height() - self.view()).max(0.0);
+        let most = (self.st.height(self.column().1) - self.view()).max(0.0);
         self.scroll = y.clamp(0.0, most);
         let on = if smooth { self.motion.retreat() } else { None };
         let _ = glide(&self.scroller, 0.0, -(self.scroll * self.scale).round(), on);
@@ -683,14 +687,20 @@ impl App {
             self.blooms[!top as usize].go(r.scale(k), q * k, x * k, y * k, &self.motion);
         }
         let focus = matches!(self.pressed, Some(Act::Field | Act::Clear));
-        if self.st.page == Page::Players && y >= TITLE {
+        if self.st.line().is_some() && y >= TITLE {
             if self.pressed == Some(Act::Field) {
                 let (cx, w) = self.column();
-                let s = self.st.field.string();
+                let s = self.st.line().map(|f| f.string()).unwrap_or_default();
                 let i = self.gfx.shared.char_at(&s, FIELD_TEXT, 400, x - cx - field_inner(w).x);
-                self.st.field.go(i);
+                if let Some(f) = self.st.line_mut() {
+                    f.go(i);
+                }
             }
-            self.st.field.focus = focus || self.pressed.is_none() && self.st.field.focus;
+            let (nowhere, champs) = (self.pressed.is_none(), self.st.page == Page::Champs);
+            if let Some(f) = self.st.line_mut() {
+                // Among the champions, choosing a role does not end the typing.
+                f.focus = focus || (nowhere || champs) && f.focus;
+            }
             self.paint_field();
         }
     }
@@ -718,6 +728,11 @@ impl App {
             }
             Act::Close => self.close(),
             Act::Field => {}
+            Act::Clear if self.st.page == Page::Champs => {
+                self.st.find.set("");
+                self.st.find.focus = true;
+                self.found();
+            }
             Act::Clear => {
                 self.st.field.set("");
                 self.st.field.focus = true;
@@ -760,13 +775,12 @@ impl App {
                 if self.st.page == Page::Live {
                     return self.change(|s| s.build = Some((c, role)));
                 }
-                if self.st.page == Page::Tiers && self.st.build.is_none() {
-                    self.kept = self.scroll;
-                }
-                // From elsewhere, "back" leads to the top of the list.
-                if self.st.page != Page::Tiers {
-                    self.open(Page::Tiers);
+                if !matches!(self.st.page, Page::Tiers | Page::Champs) {
+                    // From elsewhere, "back" leads to the top of the list.
+                    self.open(Page::Champs);
                     self.kept = 0.0;
+                } else if self.st.build.is_none() {
+                    self.kept = self.scroll;
                 }
                 self.st.build = Some((c, role));
                 self.fresh();
@@ -866,7 +880,7 @@ impl App {
         self.st.watched.take().is_some()
     }
     fn back(&mut self) {
-        let build = self.st.page == Page::Tiers && self.st.build.take().is_some();
+        let build = self.st.built() && self.st.build.take().is_some();
         if self.unwatch() || build || self.st.page == Page::Players && (self.st.opened.take().is_some() || self.st.versus.take().is_some()) {
             self.fresh_at(self.kept);
         }
@@ -931,6 +945,11 @@ impl App {
         (self.st.build, self.st.rune_note) = (None, "");
         // Nothing found yet: whoever comes here wants to type.
         self.st.field.focus |= p == Page::Players && matches!(self.st.look, Look::Idle);
+        if p == Page::Champs {
+            // Every visit starts with all of them, ready to type.
+            self.st.find.set("");
+            self.st.find.focus = true;
+        }
         self.st.key_note = "";
         self.paint_chrome();
         self.fresh();
@@ -1117,7 +1136,7 @@ impl App {
                         self.st.tiers = t;
                     }
                     self.st.tier_state = s;
-                    page |= self.st.page == Page::Tiers || self.st.page == Page::Live && self.st.picking.is_some();
+                    page |= matches!(self.st.page, Page::Tiers | Page::Champs) || self.st.page == Page::Live && self.st.picking.is_some();
                 }
                 News::Pic(p, size, px) => {
                     self.pics.put(p, size, px);
@@ -1161,7 +1180,7 @@ impl App {
         }
         self.paint_page();
         // It may have become shorter than where it was scrolled to.
-        if self.scroll > (self.st.height() - self.view()).max(0.0) {
+        if self.scroll > (self.st.height(self.column().1) - self.view()).max(0.0) {
             self.scroll_to(self.scroll, true);
         }
     }
@@ -1211,18 +1230,24 @@ impl App {
 
     fn key(&mut self, k: VIRTUAL_KEY) {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
-        let writing = self.st.page == Page::Players && self.st.field.focus;
+        let writing = self.st.line().is_some_and(|f| f.focus);
+        let champs = self.st.page == Page::Champs;
         let page = self.view() * 0.85;
         match k {
             VK_ESCAPE if self.st.moving => return self.place(false),
-            VK_1 | VK_2 | VK_3 | VK_4 | VK_5 if ctrl => return self.open(PAGES[(k.0 - VK_1.0) as usize].0),
+            VK_1 | VK_2 | VK_3 | VK_4 | VK_5 | VK_6 if ctrl => return self.open(PAGES[(k.0 - VK_1.0) as usize].0),
+            VK_F if ctrl && champs && self.st.build.is_none() => {
+                self.scroll_to(0.0, true);
+                self.st.find.focus = true;
+                self.st.find.all = !self.st.find.text.is_empty();
+            }
             VK_L | VK_F if ctrl => {
                 self.open(Page::Players);
                 self.scroll_to(0.0, true);
                 self.st.field.focus = true;
                 self.st.field.all = !self.st.field.text.is_empty();
             }
-            VK_ESCAPE | VK_BACK if (self.st.watched.is_some() || self.st.page == Page::Tiers && self.st.build.is_some() || self.st.page == Page::Players && (self.st.opened.is_some() || self.st.versus.is_some())) && !writing => return self.back(),
+            VK_ESCAPE | VK_BACK if (self.st.watched.is_some() || self.st.built() || self.st.page == Page::Players && (self.st.opened.is_some() || self.st.versus.is_some())) && !writing => return self.back(),
             VK_DOWN => return self.scroll_to(self.scroll + 70.0, true),
             VK_UP => return self.scroll_to(self.scroll - 70.0, true),
             VK_NEXT => return self.scroll_to(self.scroll + page, true),
@@ -1235,33 +1260,55 @@ impl App {
                 return;
             }
             _ if !writing => return,
+            VK_RETURN if champs => {
+                let first = self.st.pool().first().map(|c| (c.0, self.st.home(&c.2)));
+                return first.map_or((), |(c, role)| self.act(Act::Champ(c, role)));
+            }
             VK_RETURN => return self.search(self.st.field.string()),
-            VK_ESCAPE => self.st.field.focus = false,
-            VK_BACK => self.st.field.erase(false),
-            VK_DELETE => self.st.field.erase(true),
-            VK_LEFT => self.st.field.go(self.st.field.at.saturating_sub(1)),
-            VK_RIGHT => self.st.field.go(self.st.field.at + 1),
-            VK_HOME => self.st.field.go(0),
-            VK_END => self.st.field.go(usize::MAX),
-            VK_A if ctrl => self.st.field.all = !self.st.field.text.is_empty(),
-            VK_V if ctrl => {
-                if let Some(s) = pasted(self.hwnd) {
-                    self.st.field.insert(s.trim());
+            _ => {
+                let paste = if k == VK_V && ctrl { pasted(self.hwnd) } else { None };
+                let Some(f) = self.st.line_mut() else { return };
+                match k {
+                    VK_ESCAPE => f.focus = false,
+                    VK_BACK => f.erase(false),
+                    VK_DELETE => f.erase(true),
+                    VK_LEFT => f.go(f.at.saturating_sub(1)),
+                    VK_RIGHT => f.go(f.at + 1),
+                    VK_HOME => f.go(0),
+                    VK_END => f.go(usize::MAX),
+                    VK_A if ctrl => f.all = !f.text.is_empty(),
+                    VK_V if ctrl => f.insert(paste.as_deref().unwrap_or_default().trim()),
+                    _ => return,
                 }
             }
-            _ => return,
         }
-        self.paint_field();
+        self.typed();
+    }
+    /// Something changed in the line of text. The champions follow it at once.
+    fn typed(&mut self) {
+        if self.st.page == Page::Champs { self.found() } else { self.paint_field() }
+    }
+    fn found(&mut self) {
+        self.settle();
+        self.unhover();
+        self.paint_page();
+        self.scroll_to(0.0, false);
     }
     fn char(&mut self, c: u16, high: &mut Option<u16>) {
-        if self.st.page != Page::Players || !self.st.field.focus {
+        // Among the champions, any letter starts a search.
+        if self.st.page == Page::Champs && c > 32 {
+            self.st.find.focus = true;
+        }
+        if !self.st.line().is_some_and(|f| f.focus) {
             return;
         }
         let units: Vec<u16> = high.take().into_iter().chain([c]).collect();
         match String::from_utf16(&units) {
             Ok(s) if c >= 32 && c != 127 => {
-                self.st.field.insert(&s);
-                self.paint_field();
+                if let Some(f) = self.st.line_mut() {
+                    f.insert(&s);
+                }
+                self.typed();
             }
             Err(_) if (0xD800..0xDC00).contains(&c) => *high = Some(c),
             _ => {}

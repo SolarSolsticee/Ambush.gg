@@ -4,7 +4,7 @@ use crate::live::{clock, signed, thousands};
 use crate::look::{style, Aligned, Pics};
 use crate::pages::{empty, rank_name, ratio, Act, Hit, Look, State};
 use crate::tiers::{fair, Count, Record};
-use crate::views::{back_button, rate_colour, segments, tier_colour, Opened, ROLE_NAMES};
+use crate::views::{back_button, rate_colour, tier_colour, Opened, ROLE_NAMES};
 use smooth_compose::Painter;
 use smooth_shapes::color::{rgb, Color, Palette};
 use smooth_shapes::{rect, Rect};
@@ -135,6 +135,8 @@ fn duel(q: &mut Painter, r: &mut Rect, rows: &[Measure], p: &Palette) {
 }
 
 const TILE: f32 = 66.0;
+/// The strip with the roles of a champion.
+const ROLES: f32 = 68.0;
 const MOMENT: f32 = 34.0;
 
 impl State {
@@ -361,7 +363,8 @@ impl State {
 
     pub fn build_height(&self, champ: i32, role: u8) -> f32 {
         let c = self.tiers.count(champ, role);
-        52.0 + 44.0 + 96.0 + 12.0 + if c.is_some_and(|c| !c.runes.is_empty() || !c.items.is_empty()) { 372.0 + 12.0 + 26.0 + 5.0 * 38.0 + 36.0 + 40.0 } else { 260.0 }
+        let strip = if self.tiers.roles(champ).len() > 1 { ROLES } else { 0.0 };
+        strip + 52.0 + 44.0 + 96.0 + 12.0 + if c.is_some_and(|c| !c.runes.is_empty() || !c.items.is_empty()) { 372.0 + 12.0 + 26.0 + 5.0 * 38.0 + 36.0 + 40.0 } else { 260.0 }
     }
     pub fn paint_build(&self, q: &mut Painter, mut r: Rect, champ: i32, role: u8, picking: bool, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
         let t = &self.tiers;
@@ -371,12 +374,6 @@ impl State {
             q.text("Your pick", head, style(14.0, 600, p.dim));
         } else {
             back_button(q, &mut head, p, hits);
-        }
-        let roles = t.roles(champ);
-        if roles.len() > 1 {
-            let w = 82.0 * roles.len() as f32;
-            let names: Vec<&str> = roles.iter().map(|r| ROLE_NAMES[*r as usize]).collect();
-            segments(q, rect(head.right() - w, head.y + 4.0, w, 34.0), &names, roles.iter().position(|r| *r == role).unwrap_or(9), p, hits, |i| Act::Champ(champ, roles[i]));
         }
         self.ranks(q, r.cut_top(44.0), p, hits);
         let (key, name) = self.champ(champ);
@@ -398,7 +395,26 @@ impl State {
             q.text(&r.tier.to_string(), b, style(13.0, 700, if p.dark { col } else { col.mix(Color::BLACK, 0.4) }).center());
         }
         q.text(&name, up, style(20.0, 600, p.text));
-        q.text(ROLE_NAMES[role.min(5) as usize], n, style(13.0, 400, p.dim));
+        q.text(if role < 5 { ROLE_NAMES[role as usize] } else { "" }, n, style(13.0, 400, p.dim));
+        let roles = t.roles(champ);
+        if roles.len() > 1 {
+            // Every role it is played in, with how it does there. One click shows the build for it.
+            let all: u32 = roles.iter().filter_map(|r| t.count(champ, *r)).map(|k| k.games).sum();
+            let line = r.cut_top(ROLES);
+            for (a, one) in rect(line.x, line.y, line.w, ROLES - 12.0).columns(roles.len(), 8.0).into_iter().zip(&roles) {
+                let Some(k) = t.count(champ, *one) else { continue };
+                let on = *one == role;
+                q.fill(a, 16.0, if on { p.accent.alpha(0.16) } else { p.card });
+                hits.push(Hit { at: a, radius: 16.0, act: Act::Champ(champ, *one) });
+                let mut c = a.inset(14.0, 8.0);
+                let win = k.wins as f32 / k.games.max(1) as f32;
+                let mut up = c.cut_top(20.0);
+                q.text(&format!("{:.1}%", win * 100.0), up.cut_right(52.0), style(13.0, 600, if k.games < 20 { p.dim } else { rate_colour(win, p) }).right());
+                q.text(ROLE_NAMES[*one as usize], up, style(13.0, 600, if on { p.accent } else { p.text }));
+                let few = if a.w > 150.0 { format!("  \u{00B7}  {} games", k.games) } else { String::new() };
+                q.text(&format!("{} here{few}", percent(k.games as f32 / all.max(1) as f32)), c, style(11.0, 400, p.dim));
+            }
+        }
         let count = t.count(champ, role);
         let Some(k) = count.filter(|k| k.games > 0) else {
             let text = if self.has_key || self.has_invite { "It shows up as soon as some matches with it are counted." } else { "Connect on the tier list page to see builds." };

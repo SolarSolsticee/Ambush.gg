@@ -3,7 +3,7 @@ use crate::insight::{badge, mine, notes_line, Mark};
 use crate::data::{self, Detail, Doing, Friend, Kind, LookupError, Match, Pic, Profile, Side, Story};
 use crate::live::{clock, signed, thousands};
 use crate::look::{style, Aligned, Pics};
-use crate::pages::{ago, empty, now_ms, rank_name, ratio, Act, Hit, Page, State};
+use crate::pages::{paint_line, ago, empty, now_ms, rank_name, ratio, Act, Hit, Page, State};
 use crate::riot::{Board, WatchError};
 use crate::tiers::{self, Row};
 use smooth_compose::Painter;
@@ -35,6 +35,11 @@ const LINE: f32 = 42.0;
 const FRIEND: f32 = 60.0;
 const CHAMP: f32 = 50.0;
 const TIER: f32 = 42.0;
+const TILE: f32 = 58.0;
+/// How many champions fit next to each other.
+fn across(w: f32) -> usize {
+    ((w / 215.0) as usize).clamp(2, 6)
+}
 const GAP: f32 = 6.0;
 pub const ROLE_NAMES: [&str; 6] = ["Top", "Jungle", "Mid", "Bot", "Support", "All"];
 pub const KINDS: [(Kind, &str); 4] = [(Kind::All, "All"), (Kind::Ranked, "Ranked"), (Kind::Normal, "Normal"), (Kind::Aram, "ARAM")];
@@ -547,17 +552,94 @@ impl State {
             }
         }
     }
+    // ---------- all champions ----------
+
+    /// Everybody who fits the text and the role: number, name, usual roles. By name, whether counted yet or not.
+    pub fn pool(&self) -> Vec<(i32, &str, Vec<&tiers::Count>)> {
+        let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let wanted = plain(&self.find.string());
+        let mut v: Vec<_> = self
+            .names
+            .champs
+            .iter()
+            .filter(|(_, (key, name))| plain(name).contains(&wanted) || key.to_lowercase().contains(&wanted))
+            .map(|(id, (_, name))| (*id, name.as_str(), self.tiers.common(*id)))
+            .filter(|(_, _, roles)| self.role > 4 || roles.iter().any(|c| c.role == self.role))
+            .collect();
+        // Names that begin with it come first.
+        v.sort_by_cached_key(|c| (!plain(c.1).starts_with(&wanted), plain(c.1)));
+        v
+    }
+    /// The role to open a champion in: the one that is looked at, or else its usual one.
+    pub fn home(&self, roles: &[&tiers::Count]) -> u8 {
+        if self.role < 5 { self.role } else { roles.first().map_or(5, |c| c.role) }
+    }
+    pub fn pool_height(&self, w: f32) -> f32 {
+        if let Some((c, role)) = self.build {
+            return self.build_height(c, role);
+        }
+        let n = self.pool().len();
+        if n == 0 { 420.0 } else { 62.0 + 44.0 + 44.0 + 28.0 + n.div_ceil(across(w)) as f32 * (TILE + 8.0) + 24.0 }
+    }
+    pub fn paint_pool(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let mut r = q.area();
+        if let Some((c, role)) = self.build {
+            return self.paint_build(q, r, c, role, false, p, pics, hits);
+        }
+        paint_line(q, &self.find, "Find a champion", p, hits);
+        r.cut_top(62.0);
+        let top = r.cut_top(44.0);
+        segments(q, rect(top.x, top.y + 2.0, 440.0, 34.0), &ROLE_NAMES, self.role as usize, p, hits, |i| Act::Role(i as u8));
+        self.ranks(q, r.cut_top(44.0), p, hits);
+        let t = &self.tiers;
+        let pool = self.pool();
+        if pool.is_empty() {
+            let (a, b) = if self.names.champs.is_empty() {
+                ("Loading the champions\u{2026}", "")
+            } else if self.role < 5 && t.matches == 0 {
+                ("No roles counted yet", "Who plays where comes from the counted matches. Choose All to see every champion.")
+            } else {
+                ("No champion fits", "Try another role, or fewer letters.")
+            };
+            return empty(q, r, '\u{E721}', a, b, p);
+        }
+        let note = if t.matches > 0 { format!("{} champions  \u{00B7}  Patch {}  \u{00B7}  {} Solo queue  \u{00B7}  {} matches counted", pool.len(), t.patch, t.ranks(), t.matches) } else { format!("{} champions  \u{00B7}  no matches counted yet", pool.len()) };
+        q.text(&note, r.cut_top(28.0), style(12.0, 400, p.faint));
+        for row in pool.chunks(across(r.w)) {
+            let line = r.cut_top(TILE);
+            r.cut_top(8.0);
+            for ((id, name, roles), a) in row.iter().zip(line.columns(across(line.w), 8.0)) {
+                let home = self.home(roles);
+                hits.push(Hit { at: a, radius: 15.0, act: Act::Champ(*id, home) });
+                if !q.sees(a) {
+                    continue;
+                }
+                q.fill(a, 15.0, p.card);
+                let mut c = a.inset(10.0, 9.0);
+                let (key, _) = self.champ(*id);
+                pics.draw(q, &Pic::Champ(key), c.cut_left(40.0), 12.0, p);
+                c.cut_left(10.0);
+                if let Some(k) = roles.iter().find(|k| k.role == home) {
+                    let mut n = c.cut_right(56.0);
+                    let win = k.wins as f32 / k.games.max(1) as f32;
+                    // A handful of games says nothing, so it gets no colour.
+                    let col = if k.games < 20 { p.dim } else { rate_colour(win, p) };
+                    q.text(&format!("{:.1}%", win * 100.0), n.cut_top(21.0), style(13.0, 600, col).right());
+                    q.text(&format!("{} games", k.games), n, style(10.0, 400, p.faint).right());
+                }
+                q.text(name, c.cut_top(21.0), style(13.0, 600, p.text));
+                let played: Vec<&str> = roles.iter().map(|k| ROLE_NAMES[k.role as usize]).collect();
+                q.text(&if played.is_empty() { "No games yet".into() } else { played.join(", ") }, c, style(11.0, 400, p.dim));
+            }
+        }
+    }
     /// The list on screen is not of the ranks that were asked for yet.
     fn other_ranks(&self) -> bool {
-        self.has_invite && self.tiers.rank != tiers::RANKS[self.cfg.rank.min(3) as usize].0
+        self.tiers.rank != tiers::RANKS[self.cfg.rank.min(3) as usize].0
     }
-    /// Whose games the numbers are from. Without a relay there is only one kind.
+    /// Whose games the numbers are from.
     pub fn ranks(&self, q: &mut Painter, r: Rect, p: &Palette, hits: &mut Vec<Hit>) {
-        if self.has_invite {
-            segments(q, rect(r.x, r.y + 2.0, 440.0, 34.0), &tiers::RANKS.map(|r| r.1), self.cfg.rank as usize, p, hits, |i| Act::Rank(i as u8));
-        } else {
-            q.text("Master+ only. With a group invite there are more ranks to choose from.", r, style(12.0, 400, p.faint));
-        }
+        segments(q, rect(r.x, r.y + 2.0, 440.0, 34.0), &tiers::RANKS.map(|r| r.1), self.cfg.rank as usize, p, hits, |i| Act::Rank(i as u8));
     }
     fn tier_row(&self, q: &mut Painter, a: Rect, c: &[Rect], row: &Row, p: &Palette, pics: &mut Pics) {
         q.fill(a, 13.0, p.card);

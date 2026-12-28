@@ -1,10 +1,10 @@
-//! A tier list of our own: ranked games of the best players, counted. They come from Riot's
+//! A tier list of our own: ranked games of good players, counted. They come from Riot's
 //! official API with the user's own key, at the slow pace that a personal key allows.
 use crate::data::{folder, region, Names};
 use crate::http::Fail;
 use crate::riot::{servers, Access, Relay, Server, BACKGROUND};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -58,7 +58,7 @@ pub struct Tiers {
     pub patch: String,
     pub region: String,
     pub matches: u32,
-    /// One of `RANKS`. Empty for what this app counted itself, which is always Master and up.
+    /// One of `RANKS`. Empty for a list from before there was a choice, which is of Master and up.
     #[serde(default)]
     pub rank: String,
     counts: Vec<Count>,
@@ -149,18 +149,19 @@ fn patch(v: &str) -> String {
 }
 
 impl Tiers {
-    fn file() -> std::path::PathBuf {
-        folder().join("tiers.json")
+    /// One for each group. The first one has its name from the time when only Master and up was counted.
+    fn file(group: usize) -> std::path::PathBuf {
+        folder().join(if group == 3 { "tiers.json".into() } else { format!("tiers-{}.json", RANKS[group].0) })
     }
-    pub fn load() -> Tiers {
-        std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    fn load(group: usize) -> Tiers {
+        std::fs::read(Self::file(group)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
     /// Without the list of matches, which only the counting needs.
     fn shown(&self) -> Arc<Tiers> {
         Arc::new(Tiers { patch: self.patch.clone(), region: self.region.clone(), matches: self.matches, rank: self.rank.clone(), counts: self.counts.iter().filter(|c| c.games >= 5).map(|c| Count { champ: c.champ, role: c.role, games: c.games, wins: c.wins, items: top(&c.items, 24), runes: top(&c.runes, 4), shards: top(&c.shards, 1), spells: top(&c.spells, 3), foes: top(&c.foes, 30) }).collect(), bans: self.bans.clone(), seen: HashSet::new() })
     }
-    fn save(&self) {
-        let _ = std::fs::write(Self::file(), serde_json::to_vec(self).unwrap_or_default());
+    fn save(&self, group: usize) {
+        let _ = std::fs::write(Self::file(group), serde_json::to_vec(self).unwrap_or_default());
     }
     fn add(&mut self, i: &Info) {
         if i.game_duration < 300 {
@@ -222,6 +223,14 @@ impl Tiers {
         v.sort_by_key(|c| std::cmp::Reverse(c.games));
         let most = v.first().map_or(0, |c| c.games);
         v.into_iter().filter(|c| c.games * 20 >= most).map(|c| c.role).collect()
+    }
+    /// The roles somebody would expect a champion in: at least a tenth of its games. Most common first.
+    pub fn common(&self, champ: i32) -> Vec<&Count> {
+        let mut v: Vec<&Count> = self.counts.iter().filter(|c| c.champ == champ).collect();
+        let all: u32 = v.iter().map(|c| c.games).sum();
+        v.retain(|c| c.games * 10 >= all);
+        v.sort_by_key(|c| std::cmp::Reverse(c.games));
+        v
     }
     pub fn ban(&self, champ: i32) -> f32 {
         *self.bans.get(&champ).unwrap_or(&0) as f32 / self.matches.max(1) as f32
@@ -335,13 +344,18 @@ struct League {
 #[serde(default)]
 struct Entry {
     puuid: String,
+    inactive: bool,
 }
 
 /// Runs for ever on a thread of its own.
 pub fn gather(orders: Arc<Orders>, names: Arc<RwLock<Arc<Names>>>, tell: impl Fn(Option<Arc<Tiers>>, State)) {
-    let mut t = Tiers::load();
-    tell(Some(t.shown()), State::Off);
+    // Only for those who count themselves.
+    let mut own: Option<Own> = None;
     let mut last = None;
+    // The ranks on screen, if they are from here.
+    let mut shown = None;
+    // The paste that Riot took.
+    let mut good = None;
     // The paste that was turned down.
     let mut bad = None;
     macro_rules! say {
@@ -359,11 +373,12 @@ pub fn gather(orders: Arc<Orders>, names: Arc<RwLock<Arc<Names>>>, tell: impl Fn
         let paste = orders.pasted.load(Ordering::Relaxed);
         let key = orders.key.lock().unwrap().clone();
         let relay = orders.relay.lock().unwrap().clone();
+        let rank = orders.rank.load(Ordering::Relaxed).min(3);
         if let Some(r) = relay {
             // The relay counts for the group.
-            let rank = orders.rank.load(Ordering::Relaxed);
-            let still = || orders.pasted.load(Ordering::Relaxed) == paste && orders.rank.load(Ordering::Relaxed) == rank;
-            let name = RANKS[rank.min(3)].0;
+            (own, shown) = (None, None);
+            let still = || orders.pasted.load(Ordering::Relaxed) == paste && orders.rank.load(Ordering::Relaxed).min(3) == rank;
+            let name = RANKS[rank].0;
             let got = r.host().and_then(|h| h.json::<Tiers>(&format!("/tiers?rank={name}")));
             if !still() {
                 continue;
@@ -397,6 +412,13 @@ pub fn gather(orders: Arc<Orders>, names: Arc<RwLock<Arc<Names>>>, tell: impl Fn
             }
             continue;
         }
+        let own = own.get_or_insert_with(Own::load);
+        if shown != Some(rank) {
+            shown = Some(rank);
+            let s = last.filter(|s| *s != State::Shared).unwrap_or(State::Off);
+            last = Some(s);
+            tell(Some(own.above(rank)), s);
+        }
         let Some(key) = key else {
             say!(State::NoKey);
             nap(2);
@@ -414,7 +436,7 @@ pub fn gather(orders: Arc<Orders>, names: Arc<RwLock<Arc<Names>>>, tell: impl Fn
         }
         let now = patch(&names.read().unwrap().version);
         if place.is_empty() {
-            place = region().or_else(|| (!t.region.is_empty()).then(|| t.region.clone())).unwrap_or_default();
+            place = region().or_else(|| own.groups.iter().map(|g| &g.region).find(|r| !r.is_empty()).cloned()).unwrap_or_default();
         }
         let Some((near, far)) = servers(&place).filter(|_| !now.is_empty()) else {
             place.clear();
@@ -422,20 +444,25 @@ pub fn gather(orders: Arc<Orders>, names: Arc<RwLock<Arc<Names>>>, tell: impl Fn
             nap(10);
             continue;
         };
-        if t.patch != now || t.region != place || !t.rank.is_empty() {
-            t = Tiers { patch: now.clone(), region: place.clone(), ..Default::default() };
-            tell(Some(t.shown()), State::Checking);
+        if own.turn_page(&now, &place) {
+            tell(Some(own.above(rank)), State::Checking);
         }
-        say!(State::Checking);
-        let wanted = || orders.pasted.load(Ordering::Relaxed) == paste && *orders.on.lock().unwrap();
-        let done = round(&mut t, near, far, &Access::Key(key), &wanted, &mut |t| tell(Some(t.shown()), State::Working));
-        t.save();
+        say!(if good == Some(paste) { State::Working } else { State::Checking });
+        let wanted = || orders.pasted.load(Ordering::Relaxed) == paste && orders.rank.load(Ordering::Relaxed).min(3) == rank && *orders.on.lock().unwrap();
+        let done = round(own, rank, near, far, &Access::Key(key), &wanted, &mut |o| {
+            good = Some(paste);
+            tell(Some(o.above(rank)), State::Working);
+        });
+        own.save();
         if matches!(done, Err(Fail::Status(401 | 403))) {
-            bad = Some(paste);
+            (bad, good) = (Some(paste), None);
             say!(State::BadKey);
             continue;
         }
-        tell(Some(t.shown()), State::Working);
+        if wanted() {
+            tell(Some(own.above(rank)), State::Working);
+            last = Some(State::Working);
+        }
         last_nap(done, &mut |s| say!(s), &wanted);
     }
 }
@@ -455,46 +482,160 @@ fn last_nap(done: Result<(), Fail>, say: &mut impl FnMut(State), wanted: &impl F
     }
 }
 
-/// Once through the best players of the region.
-fn round(t: &mut Tiers, near: &str, far: &str, by: &Access, wanted: &impl Fn() -> bool, tell: &mut impl FnMut(&Tiers)) -> Result<(), Fail> {
-    let (near, far) = (Server::new(near, by, BACKGROUND)?, Server::new(far, by, BACKGROUND)?);
-    let mut players: Vec<String> = vec![];
-    for l in ["challenger", "grandmaster", "master"] {
-        let got: League = near.json(&format!("/lol/league/v4/{l}leagues/by-queue/RANKED_SOLO_5x5"), wanted)?;
-        players.extend(got.entries.into_iter().map(|e| e.puuid).filter(|p| !p.is_empty()));
+/// The divisions a group's players are taken from. Master and up come as whole leagues instead.
+const SEEDS: [&[(&str, &str)]; 3] = [&[("EMERALD", "I"), ("EMERALD", "II"), ("EMERALD", "III"), ("EMERALD", "IV")], &[("DIAMOND", "III"), ("DIAMOND", "IV")], &[("DIAMOND", "I"), ("DIAMOND", "II")]];
+/// How often each group gets its turn.
+const WEIGHT: [u32; 4] = [4, 2, 2, 2];
+/// Players taken from one page of a division, so that every division gets its share early.
+const SAMPLE: usize = 40;
+
+/// Whom to ask next in one group.
+#[derive(Default)]
+struct Line {
+    players: VecDeque<String>,
+    seed: usize,
+    page: u32,
+    asked: u32,
+    done: bool,
+}
+/// What this app counts with its user's own key. A match belongs to the group of the player it was found through.
+struct Own {
+    groups: [Tiers; 4],
+    lines: [Line; 4],
+}
+impl Own {
+    fn load() -> Own {
+        Own { groups: std::array::from_fn(Tiers::load), lines: Default::default() }
     }
-    // The key is good.
-    tell(t);
-    for p in players {
+    fn save(&self) {
+        for (i, g) in self.groups.iter().enumerate() {
+            g.save(i);
+        }
+    }
+    /// Start over with a new patch or region.
+    fn turn_page(&mut self, patch: &str, region: &str) -> bool {
+        let mut turned = false;
+        for (g, l) in self.groups.iter_mut().zip(&mut self.lines) {
+            if g.patch != patch || g.region != region {
+                *g = Tiers { patch: patch.into(), region: region.into(), ..Default::default() };
+                *l = Line::default();
+                turned = true;
+            }
+        }
+        turned
+    }
+    /// A group and everything above it, as one list.
+    fn above(&self, rank: usize) -> Arc<Tiers> {
+        // Right after a new patch, some may still be from the old one.
+        let Some(lead) = self.groups.iter().max_by_key(|g| g.matches) else { return Default::default() };
+        let mut all = Tiers { patch: lead.patch.clone(), region: lead.region.clone(), rank: RANKS[rank].0.into(), ..Default::default() };
+        let mut at: HashMap<(i32, u8), usize> = HashMap::new();
+        for g in self.groups[rank..].iter().filter(|g| g.patch == lead.patch && g.region == lead.region) {
+            all.matches += g.matches;
+            for (c, n) in &g.bans {
+                *all.bans.entry(*c).or_default() += n;
+            }
+            for c in &g.counts {
+                let i = *at.entry((c.champ, c.role)).or_insert_with(|| {
+                    all.counts.push(Count { champ: c.champ, role: c.role, ..Default::default() });
+                    all.counts.len() - 1
+                });
+                let a = &mut all.counts[i];
+                a.games += c.games;
+                a.wins += c.wins;
+                pour(&mut a.items, &c.items);
+                pour(&mut a.runes, &c.runes);
+                pour(&mut a.shards, &c.shards);
+                pour(&mut a.spells, &c.spells);
+                pour(&mut a.foes, &c.foes);
+            }
+        }
+        all.shown()
+    }
+    /// Whose turn it is among the groups that are looked at.
+    fn due(&self, rank: usize) -> Option<usize> {
+        (rank..4).filter(|i| !self.lines[*i].done).min_by_key(|i| self.lines[*i].asked * 4 / WEIGHT[*i])
+    }
+}
+fn pour<K: std::hash::Hash + Eq + Clone>(into: &mut HashMap<K, Record>, from: &HashMap<K, Record>) {
+    for (k, r) in from {
+        let a = into.entry(k.clone()).or_default();
+        *a = (a.0 + r.0, a.1 + r.1);
+    }
+}
+fn refill(l: &mut Line, group: usize, near: &Server, wanted: &impl Fn() -> bool) -> Result<(), Fail> {
+    let Some(seeds) = SEEDS.get(group) else {
+        // Everybody at once, the best first.
+        if l.asked > 0 {
+            l.done = true;
+            return Ok(());
+        }
+        for league in ["challenger", "grandmaster", "master"] {
+            let got: League = near.json(&format!("/lol/league/v4/{league}leagues/by-queue/RANKED_SOLO_5x5"), wanted)?;
+            l.players.extend(got.entries.into_iter().map(|e| e.puuid).filter(|p| !p.is_empty()));
+        }
+        l.done = l.players.is_empty();
+        return Ok(());
+    };
+    let (tier, division) = seeds[l.seed];
+    let got: Vec<Entry> = near.json(&format!("/lol/league/v4/entries/RANKED_SOLO_5x5/{tier}/{division}?page={}", l.page + 1), wanted)?;
+    let end = got.is_empty();
+    let some: Vec<String> = got.into_iter().filter(|e| !e.inactive && !e.puuid.is_empty()).map(|e| e.puuid).collect();
+    let step = (some.len() / SAMPLE).max(1);
+    l.players.extend(some.into_iter().step_by(step).take(SAMPLE));
+    l.seed += 1;
+    if l.seed == seeds.len() {
+        (l.seed, l.page) = (0, l.page + 1);
+        l.done = end;
+    }
+    Ok(())
+}
+/// Asks one player after the other, until everybody had a turn or something else is wanted.
+fn round(own: &mut Own, rank: usize, near: &str, far: &str, by: &Access, wanted: &impl Fn() -> bool, tell: &mut impl FnMut(&Own)) -> Result<(), Fail> {
+    let (near, far) = (Server::new(near, by, BACKGROUND)?, Server::new(far, by, BACKGROUND)?);
+    let mut good = false;
+    while let Some(i) = own.due(rank) {
         if !wanted() {
             return Ok(());
         }
-        let ids: Vec<String> = far.json(&format!("/lol/match/v5/matches/by-puuid/{}/ids?queue=420&start=0&count=20", crate::http::encode(&p)), wanted)?;
+        let Some(p) = own.lines[i].players.pop_front() else {
+            refill(&mut own.lines[i], i, &near, wanted)?;
+            if !std::mem::replace(&mut good, true) {
+                // The key is good.
+                tell(own);
+            }
+            continue;
+        };
+        own.lines[i].asked += 1;
+        let ids: Vec<String> = far.json(&format!("/lol/match/v5/matches/by-puuid/{}/ids?queue=420&start=0&count=10", crate::http::encode(&p)), wanted)?;
         for id in ids {
             if !wanted() {
                 return Ok(());
             }
-            if t.seen.contains(&id) {
+            if own.groups.iter().any(|g| g.seen.contains(&id)) {
                 continue;
             }
             let g: Game = match far.json(&format!("/lol/match/v5/matches/{}", crate::http::encode(&id)), wanted) {
                 Err(Fail::Status(404 | 0)) => continue,
                 g => g?,
             };
+            let t = &mut own.groups[i];
             // Newest first, so everything after this one is older still.
             if patch(&g.info.game_version) != t.patch {
                 break;
             }
             t.seen.insert(id);
             t.add(&g.info);
-            if t.matches % 10 == 0 {
-                tell(t);
+            let n = t.matches;
+            if n % 50 == 0 {
+                t.save(i);
             }
-            if t.matches % 50 == 0 {
-                t.save();
+            if n % 10 == 0 {
+                tell(own);
             }
         }
     }
+    own.lines = Default::default();
     Ok(())
 }
 
@@ -521,6 +662,45 @@ mod tests {
         let read = |s: &str| serde_json::from_str::<Tiers>(s).unwrap().ranks();
         assert_eq!(read(r#"{"patch":"16.24","region":"NA","rank":"diamond4","matches":0,"seen":[],"bans":{"157":2},"counts":[]}"#), "Diamond 4+");
         assert_eq!(read(r#"{"patch":"16.24","region":"NA","matches":0,"seen":[],"bans":{},"counts":[]}"#), "Master+");
+    }
+    #[test]
+    fn a_list_is_a_group_and_all_above() {
+        let mut own = Own { groups: Default::default(), lines: Default::default() };
+        assert!(own.turn_page("16.24", "NA") && !own.turn_page("16.24", "NA"));
+        for (i, n) in [40, 30, 20, 10].into_iter().enumerate() {
+            (0..n).for_each(|_| own.groups[i].add(&game(true, r#"{"championId":9}"#)));
+        }
+        for (rank, n) in [100, 60, 30, 10].into_iter().enumerate() {
+            let t = own.above(rank);
+            assert_eq!((t.matches, t.bans[&9], t.count(1, 0).map(|c| (c.games, c.wins, c.foes[&2])), t.count(2, 0).map(|c| c.wins)), (n, n, Some((n, n, (n, n))), Some(0)));
+            assert_eq!((t.rank.as_str(), t.patch.as_str(), t.counts.len()), (RANKS[rank].0, "16.24", 2));
+        }
+        // What is left from an old patch is not mixed in.
+        own.groups[3].patch = "16.23".into();
+        assert_eq!(own.above(0).matches, 90);
+    }
+    #[test]
+    fn groups_take_turns_and_only_wanted_ones() {
+        let mut own = Own { groups: Default::default(), lines: Default::default() };
+        let mut turns = [0; 4];
+        for _ in 0..100 {
+            let i = own.due(0).unwrap();
+            own.lines[i].asked += 1;
+            turns[i] += 1;
+        }
+        assert_eq!(turns, [40, 20, 20, 20]);
+        assert_eq!(own.due(3), Some(3));
+        own.lines[3].done = true;
+        assert_eq!(own.due(3), None);
+    }
+    #[test]
+    fn common_roles_leave_out_the_odd_game() {
+        let mut t = Tiers::default();
+        for (role, games) in [(0, 5), (2, 100), (4, 30)] {
+            t.counts.push(Count { champ: 7, role, games, ..Default::default() });
+        }
+        assert_eq!(t.common(7).iter().map(|c| c.role).collect::<Vec<_>>(), [2, 4]);
+        assert!(t.common(8).is_empty());
     }
     #[test]
     fn few_games_prove_little() {
@@ -556,7 +736,7 @@ mod tests {
         let _ = Host::riot("na1.api.riotgames.com", "RGAPI-00000000-1111-2222-3333-444455556666").unwrap().get("/lol/status/v4/platform-data");
         println!("no key:");
         let _ = Host::remote("na1.api.riotgames.com").unwrap().get("/lol/status/v4/platform-data");
-        let place = region().or_else(|| Some(Tiers::load().region)).unwrap();
+        let place = region().or_else(|| Some(Tiers::load(3).region)).unwrap();
         println!("region {place:?}, servers {:?}", servers(&place));
         let (near, far) = servers(&place).unwrap();
         let ask = |host: &str, path: &str| {

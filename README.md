@@ -24,11 +24,12 @@ The first start puts *Ambush.GG* into the Start menu, so Windows search finds it
 | | *Champions* shows win rate, KDA and CS per champion. *Compare* puts two players side by side. |
 | **Friends** | Who is in a game, with which champion and for how long. Refreshes every ten seconds. Click one who is playing to see both teams with ranks (needs a Riot key). |
 | | *Live game* on any profile does the same for that player. Players who hide their name stay hidden. |
+| **Champions** | Every champion, with its usual roles, win rate and games. Type to find one (Enter opens the first), or choose a role. A champion's page shows each role it is played in; click one for the runes, spells, items and matchups there. |
 | **Tier list** | Win, pick and ban rates that Ambush.GG counts itself. Needs an invite or a Riot key, see below. Click a champion for runes, spells, items and matchups. |
 | **Live game** | In champion select: how to build your pick, and *Use* puts the runes into the client (only the page named Ambush.GG is ever replaced). In a match: both teams, lane by lane, with recent form. |
 | **Overlay** | Shows by itself during a game. Hold Tab for the lanes. *Settings → Move it* to place it. |
 
-Keys: `Ctrl+L` search, `Ctrl+1` to `Ctrl+5` pages, `F5` refresh, `Esc` back from a match.
+Keys: `Ctrl+L` search, `Ctrl+1` to `Ctrl+6` pages, `F5` refresh, `Esc` back from a match.
 
 League has to run in **Borderless** or **Windowed** mode, because nothing can lie on top of exclusive fullscreen.
 
@@ -52,8 +53,8 @@ With *Animation effects* off in Windows, everything arrives at once. The composi
 Nobody gives out finished win rates for free, so Ambush.GG counts them: ranked Solo games of the current patch in your region, through Riot's official API.
 
 **Emerald+**, **Diamond 4+**, **Diamond 2+** and **Master+** can be chosen above the tier list and every build. Each is that rank and everything above.
-A match belongs to the rank of the player it was found through; ranked games pair similar ranks, but not always equal ones. The choice
-needs an invite: with a key of your own the app counts Master+ only.
+A match belongs to the rank of the player it was found through; ranked games pair similar ranks, but not always equal ones.
+With a key of your own the app counts only while it runs, and only the ranks you chose and above.
 
 There are two ways in, both under *Settings*:
 

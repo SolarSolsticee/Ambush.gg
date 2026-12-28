@@ -17,11 +17,12 @@ use std::sync::Arc;
 pub enum Page {
     Players,
     Friends,
+    Champs,
     Tiers,
     Live,
     Settings,
 }
-pub const PAGES: [(Page, &str); 5] = [(Page::Players, "Players"), (Page::Friends, "Friends"), (Page::Tiers, "Tier list"), (Page::Live, "Live game"), (Page::Settings, "Settings")];
+pub const PAGES: [(Page, &str); 6] = [(Page::Players, "Players"), (Page::Friends, "Friends"), (Page::Champs, "Champions"), (Page::Tiers, "Tier list"), (Page::Live, "Live game"), (Page::Settings, "Settings")];
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Act {
@@ -83,6 +84,29 @@ pub enum Look {
     Lost(LookupError),
 }
 
+/// Draws a line of text to write in. True if there is something in it.
+pub fn paint_line(q: &mut Painter, field: &Field, hint: &str, p: &Palette, hits: &mut Vec<Hit>) -> bool {
+    let w = q.area().w;
+    let f = field_rect(w);
+    q.fill(f, 23.0, p.well);
+    q.stroke(f, 23.0, if field.focus { 1.5 } else { 1.0 }, if field.focus { p.accent.alpha(0.7) } else { p.line });
+    q.icon('\u{E721}', rect(f.x + 8.0, f.y, 36.0, f.h), 15.0, p.dim);
+    hits.push(Hit { at: f, radius: 23.0, act: Act::Field });
+    let inner = field_inner(w);
+    let s = field.string();
+    if s.is_empty() {
+        q.text(hint, inner, style(FIELD_TEXT, 400, p.faint));
+        return false;
+    }
+    if field.all {
+        q.fill(rect(inner.x - 2.0, inner.cy() - 12.0, q.measure(&s, FIELD_TEXT, 400) + 4.0, 24.0), 5.0, p.accent.alpha(0.3));
+    }
+    q.text(&s, inner, style(FIELD_TEXT, 400, p.text));
+    let x = rect(f.right() - 106.0, f.cy() - 14.0, 28.0, 28.0);
+    q.icon('\u{E711}', x, 10.0, p.faint);
+    hits.push(Hit { at: x, radius: 14.0, act: Act::Clear });
+    true
+}
 /// A line of text being written.
 #[derive(Default)]
 pub struct Field {
@@ -132,6 +156,8 @@ impl Field {
 pub struct State {
     pub page: Page,
     pub field: Field,
+    /// What the champions are searched for.
+    pub find: Field,
     pub look: Look,
     pub names: Arc<Names>,
     pub game: Option<Game>,
@@ -151,7 +177,7 @@ pub struct State {
     pub has_key: bool,
     pub has_invite: bool,
     pub key_note: &'static str,
-    /// A champion opened from the tier list.
+    /// A champion opened from the tier list or the list of champions.
     pub build: Option<(i32, u8)>,
     pub rune_note: &'static str,
     pub picking: Option<(i32, u8)>,
@@ -176,6 +202,25 @@ pub fn field_inner(w: f32) -> Rect {
 }
 
 impl State {
+    /// The line of text on the page that is open, if it has one.
+    pub fn line(&self) -> Option<&Field> {
+        match self.page {
+            Page::Players => Some(&self.field),
+            Page::Champs if self.build.is_none() => Some(&self.find),
+            _ => None,
+        }
+    }
+    pub fn line_mut(&mut self) -> Option<&mut Field> {
+        match self.page {
+            Page::Players => Some(&mut self.field),
+            Page::Champs if self.build.is_none() => Some(&mut self.find),
+            _ => None,
+        }
+    }
+    /// The page is showing one champion.
+    pub fn built(&self) -> bool {
+        matches!(self.page, Page::Tiers | Page::Champs) && self.build.is_some()
+    }
     /// Something this page shows is still on its way.
     pub fn busy(&self) -> bool {
         if let Some(w) = self.watched.as_ref().filter(|w| w.on == self.page) {
@@ -189,7 +234,7 @@ impl State {
         let role = if role < 5 { role } else { self.tiers.roles(c).first().copied().unwrap_or(5) };
         Some(self.build.filter(|b| b.0 == c).unwrap_or((c, role)))
     }
-    pub fn height(&self) -> f32 {
+    pub fn height(&self, w: f32) -> f32 {
         if let Some(w) = self.watched.as_ref().filter(|w| w.on == self.page) {
             return self.watched_height(w);
         }
@@ -208,6 +253,7 @@ impl State {
             },
             Page::Friends => self.friends_height(),
             Page::Tiers => self.tiers_height(),
+            Page::Champs => self.pool_height(w),
             Page::Settings => 1000.0 + 3.0 * (64.0 + GAP),
         }
     }
@@ -220,29 +266,14 @@ impl State {
             Page::Live => self.live(q, p, pics, hits),
             Page::Friends => self.paint_friends(q, p, pics, hits),
             Page::Tiers => self.paint_tiers(q, p, pics, hits),
+            Page::Champs => self.paint_pool(q, p, pics, hits),
             Page::Settings => self.settings(q, p, hits),
         }
     }
 
     fn players(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
-        let w = q.area().w;
-        let f = field_rect(w);
-        q.fill(f, 23.0, p.well);
-        q.stroke(f, 23.0, if self.field.focus { 1.5 } else { 1.0 }, if self.field.focus { p.accent.alpha(0.7) } else { p.line });
-        q.icon('\u{E721}', rect(f.x + 8.0, f.y, 36.0, f.h), 15.0, p.dim);
-        hits.push(Hit { at: f, radius: 23.0, act: Act::Field });
-        let inner = field_inner(w);
-        let s = self.field.string();
-        if s.is_empty() {
-            q.text("Name#TAG", inner, style(FIELD_TEXT, 400, p.faint));
-        } else {
-            if self.field.all {
-                q.fill(rect(inner.x - 2.0, inner.cy() - 12.0, q.measure(&s, FIELD_TEXT, 400) + 4.0, 24.0), 5.0, p.accent.alpha(0.3));
-            }
-            q.text(&s, inner, style(FIELD_TEXT, 400, p.text));
-            let x = rect(f.right() - 106.0, f.cy() - 14.0, 28.0, 28.0);
-            q.icon('\u{E711}', x, 10.0, p.faint);
-            hits.push(Hit { at: x, radius: 14.0, act: Act::Clear });
+        let f = field_rect(q.area().w);
+        if paint_line(q, &self.field, "Name#TAG", p, hits) {
             let b = rect(f.right() - 74.0, f.y + 6.0, 68.0, 34.0);
             q.fill(b, 17.0, p.accent);
             q.text("Find", b, style(13.0, 600, p.on_accent).center());
@@ -541,7 +572,7 @@ impl State {
         hits.push(Hit { at: c, radius: 16.0, act: Act::Share });
         let c = r.cut_top(64.0);
         r.cut_top(GAP);
-        label(q, c, "Gather matches", "Counts Master+ games in the background. Needs a Riot key", p);
+        label(q, c, "Gather matches", "Counts ranked games in the background. Only with a Riot key of your own", p);
         toggle(q, c, self.cfg.collect, p);
         hits.push(Hit { at: c, radius: 16.0, act: Act::Collect });
         let c = r.cut_top(64.0);
