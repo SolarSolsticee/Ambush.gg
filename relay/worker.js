@@ -179,7 +179,7 @@ export class Gate {
   /** The first start, or the first one since ranks are told apart: before, everything was Master and up. */
   begin() {
     const { patch, matches = 0, bans = {} } = this.meta;
-    this.meta = { patch, checked: 0, riot: 0, pending: [], rank: 0, totals: none(), queues: RANKS.map(() => ({ next: 0, page: 0, resume: 0 })), fold: null, shown: null, last: null, copied: [] };
+    this.meta = { patch, checked: 0, riot: 0, pending: [], rank: 0, totals: none(), queues: RANKS.map(() => ({ next: 0, page: 0, resume: 0 })), fold: null, shown: null, last: null, copies: [] };
     this.meta.totals[3] = { matches, bans };
     this.fresh = this.fresh.map((f) => ({ ...f, rank: 3 }));
     const parts = Array.from({ length: SHARDS }, () => ({}));
@@ -420,9 +420,12 @@ export class Gate {
   }
   /** Keep a copy of each list in the database, four times a day; one list a turn. */
   async copy() {
-    const m = this.meta, now = Date.now(), rank = RANKS.findIndex((_, i) => now - (m.copied[i] ?? 0) >= COPY);
+    // Nothing counts as copied before there is a database.
+    if (!this.env.SUPABASE_URL || !this.env.SUPABASE_KEY) return;
+    this.meta.copies ??= [];
+    const m = this.meta, now = Date.now(), rank = RANKS.findIndex((_, i) => now - (m.copies[i] ?? 0) >= COPY);
     if (!m.shown || rank < 0) return;
-    m.copied[rank] = now;
+    m.copies[rank] = now;
     try {
       const { matches, bans } = above(m.shown.totals, rank);
       const body = `{"patch":"${m.shown.patch}","region":"${this.env.REGION ?? "NA"}","rank":"${RANKS[rank]}","matches":${matches},"updated_at":"${new Date(now).toISOString()}","data":{"bans":${JSON.stringify(bans)},"counts":[${this.parts(m.shown, rank)}]}}`;
@@ -433,7 +436,7 @@ export class Gate {
       console.log("no copy of the list:", e?.message);
     }
     // Again in an hour.
-    m.copied[rank] = now - COPY + 3_600_000;
+    m.copies[rank] = now - COPY + 3_600_000;
   }
   turnPage(patch) {
     const m = this.meta;
@@ -444,7 +447,7 @@ export class Gate {
     for (let r = 0; r < RANKS.length; r++) for (let i = 0; i < SHARDS; i++) this.sql.exec("DELETE FROM docs WHERE name = ?", `c${r}-${i}`);
     this.fresh = [];
     this.players = RANKS.map(() => []);
-    Object.assign(m, { patch, pending: [], totals: none(), queues: RANKS.map(() => ({ next: 0, page: 0, resume: 0 })), fold: null, shown: null, copied: [] });
+    Object.assign(m, { patch, pending: [], totals: none(), queues: RANKS.map(() => ({ next: 0, page: 0, resume: 0 })), fold: null, shown: null, copies: [] });
     for (let i = 0; i < RANKS.length; i++) this.save("players" + i, []);
     this.jot();
   }
