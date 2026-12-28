@@ -2,7 +2,8 @@
 #   setup.ps1              first time, or after changing worker.js
 #   setup.ps1 -NewKey      type in another Riot key
 #   setup.ps1 -NewInvite   make a new link; the old one stops working
-param([switch]$NewKey, [switch]$NewInvite)
+#   setup.ps1 -Database https://name.supabase.co   share match histories; asks for the secret key of that project
+param([switch]$NewKey, [switch]$NewInvite, [string]$Database)
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = New-Object Text.ASCIIEncoding
 Set-Location $PSScriptRoot
@@ -40,6 +41,13 @@ if (-not $links.key -or $NewKey) {
   Wrangler secret put RIOT_KEY
   $links.key = $true
   $links | ConvertTo-Json | Set-Content $file -Encoding ASCII
+}
+
+if ($Database) {
+  if ($Database -notmatch '^https://[a-z0-9]+\.supabase\.co/?$') { throw 'The address looks like https://name.supabase.co' }
+  $Database | npx.cmd --yes wrangler@4 secret put SUPABASE_URL; if ($LASTEXITCODE) { throw 'SUPABASE_URL was not saved' }
+  Write-Host 'Now paste the secret key of your Supabase project (sb_secret_...). It goes straight to Cloudflare and is not saved here.'
+  Wrangler secret put SUPABASE_KEY
 }
 
 Write-Host "`n4/4  Trying it" -ForegroundColor Green

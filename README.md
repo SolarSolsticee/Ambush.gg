@@ -78,6 +78,20 @@ The app used to be called AM-BUSH; the relay keeps that name in its address and 
 `-NewInvite` makes a new link and ends the old one; `-NewKey` changes the Riot key. A personal key is meant for a small private
 group: do not post the link or the app in public. `node tools/relay-test.mjs` checks the relay without Cloudflare.
 
+## A shared match history (optional)
+
+The client only gives out the latest 20 matches of a player. With a free [Supabase](https://supabase.com) project the relay pools
+what everybody's app has seen, which feeds the *Champions* numbers. The tables are in `supabase/migrations`:
+
+    npx supabase login
+    npx supabase link --project-ref <ref>
+    npx supabase db push
+    powershell -ExecutionPolicy Bypass -File relay\setup.ps1 -Database https://<ref>.supabase.co
+
+Only the relay talks to the database, with the project's secret key; the app has none, and the public roles have no rights. Anybody
+with the invite can see the pooled matches. *Settings → Share match histories* switches it off for one app. Only players somebody
+looks up are shared, not everyone who happens to be in a game. The relay also keeps a copy of the tier list of every patch there.
+
 ## Champion statistics
 
 The client only gives out the latest 20 matches of a player. Ambush.GG writes down what it sees in `%LOCALAPPDATA%\Ambush.GG\games`

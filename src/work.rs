@@ -20,6 +20,8 @@ pub const WM_NEWS: u32 = WM_APP + 1;
 pub enum News {
     Names(Arc<Names>),
     Profile(u64, std::result::Result<Profile, LookupError>),
+    /// More matches of a player, from the rest of the group.
+    History(String, Vec<data::Seen>),
     /// Premultiplied BGRA.
     Pic(Pic, u32, Vec<u8>),
     Game(Option<Game>),
@@ -87,7 +89,7 @@ pub fn game_window() -> Option<HWND> {
 }
 
 impl Work {
-    pub fn start(hwnd: HWND, collect: bool) -> Work {
+    pub fn start(hwnd: HWND, collect: bool, share: bool) -> Work {
         let (tx, news) = channel();
         let post = Post { tx, to: Arc::new(AtomicIsize::new(hwnd.0 as isize)) };
         let names: Arc<RwLock<Arc<Names>>> = Arc::new(RwLock::new(Arc::new(data::kept_names().unwrap_or_default())));
@@ -110,15 +112,27 @@ impl Work {
             std::thread::sleep(Duration::from_secs(if got.is_ok() { 6 * 3600 } else { 60 }));
         });
 
+        let orders = Arc::new(Orders { key: std::sync::Mutex::new(tiers::load_key()), relay: std::sync::Mutex::new(tiers::load_relay()), on: std::sync::Mutex::new(collect), share: AtomicBool::new(share), pasted: AtomicU32::new(0) });
         let (lookups, rx) = channel::<(u64, String)>();
-        let p = post.clone();
+        let (p, o) = (post.clone(), orders.clone());
         std::thread::spawn(move || {
             while let Ok(mut q) = rx.recv() {
                 // Only the last question still matters.
                 while let Ok(newer) = rx.try_recv() {
                     q = newer;
                 }
-                p.send(News::Profile(q.0, data::lookup(&q.1)));
+                let found = data::lookup(&q.1);
+                p.send(News::Profile(q.0, found.clone()));
+                // The group's memory comes after, and nobody waits for it.
+                let relay = o.relay.lock().unwrap().clone().filter(|_| o.share.load(Ordering::Relaxed));
+                if let (Ok(who), Some(relay)) = (found, relay) {
+                    let p = p.clone();
+                    std::thread::spawn(move || {
+                        if let Some(all) = relay.host().ok().and_then(|h| data::share(&who, &h)) {
+                            p.send(News::History(who.puuid, all));
+                        }
+                    });
+                }
             }
         });
 
@@ -146,7 +160,6 @@ impl Work {
             }
         });
 
-        let orders = Arc::new(Orders { key: std::sync::Mutex::new(tiers::load_key()), relay: std::sync::Mutex::new(tiers::load_relay()), on: std::sync::Mutex::new(collect), pasted: AtomicU32::new(0) });
         let (p, o, n) = (post.clone(), orders.clone(), names.clone());
         std::thread::spawn(move || tiers::gather(o, n, |t, s| p.send(News::Tiers(t, s))));
 
@@ -216,6 +229,9 @@ impl Work {
     }
     pub fn friends(&self) {
         let _ = self.asks.send(Ask::Friends);
+    }
+    pub fn share(&self, on: bool) {
+        self.orders.share.store(on, Ordering::Relaxed);
     }
     pub fn collect(&self, on: bool) {
         *self.orders.on.lock().unwrap() = on;

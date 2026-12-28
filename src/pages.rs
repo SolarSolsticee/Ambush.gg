@@ -50,6 +50,7 @@ pub enum Act {
     DropKey,
     DropInvite,
     Collect,
+    Share,
     StartMenu,
     /// A part of an opened match, and one of its players.
     Part(u8),
@@ -199,7 +200,7 @@ impl State {
             },
             Page::Friends => self.friends_height(),
             Page::Tiers => self.tiers_height(),
-            Page::Settings => 1000.0 + 64.0 + GAP,
+            Page::Settings => 1000.0 + 2.0 * (64.0 + GAP),
         }
     }
     pub fn paint(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
@@ -525,6 +526,11 @@ impl State {
         if !self.key_note.is_empty() {
             q.text(self.key_note, r.cut_top(26.0), style(12.0, 400, p.warn));
         }
+        let c = r.cut_top(64.0);
+        r.cut_top(GAP);
+        label(q, c, "Share match histories", "Pools the matches of players you look up with your group. Needs an invite", p);
+        toggle(q, c, self.cfg.share, p);
+        hits.push(Hit { at: c, radius: 16.0, act: Act::Share });
         let c = r.cut_top(64.0);
         r.cut_top(GAP);
         label(q, c, "Gather matches", "Counts Master+ games in the background. Needs a Riot key", p);

@@ -74,6 +74,10 @@ impl Host {
     pub fn post(&self, path: &str, body: &[u8]) -> std::result::Result<(), Fail> {
         self.send(w!("POST"), path, body).map(|_| ())
     }
+    /// Like `post`, for those who want the answer.
+    pub fn tell(&self, path: &str, body: &[u8]) -> std::result::Result<Vec<u8>, Fail> {
+        self.send(w!("POST"), path, body)
+    }
     pub fn delete(&self, path: &str) -> std::result::Result<(), Fail> {
         self.send(w!("DELETE"), path, &[]).map(|_| ())
     }

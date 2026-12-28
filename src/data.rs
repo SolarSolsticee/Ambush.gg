@@ -341,19 +341,42 @@ pub struct Seen {
     pub secs: u32,
 }
 
-fn merge(mut kept: Vec<Seen>, new: &[Match]) -> Vec<Seen> {
-    for m in new.iter().filter(|m| !m.remake) {
-        if !kept.iter().any(|k| k.id == m.id) {
-            kept.push(Seen { id: m.id, at: m.started, champ: m.champ, queue: m.queue_id, win: m.win, kda: m.kda, cs: m.cs, secs: m.seconds });
-        }
-    }
+fn merge(kept: Vec<Seen>, new: &[Match]) -> Vec<Seen> {
+    join(kept, new.iter().filter(|m| !m.remake).map(|m| Seen { id: m.id, at: m.started, champ: m.champ, queue: m.queue_id, win: m.win, kda: m.kda, cs: m.cs, secs: m.seconds }))
+}
+fn join(mut kept: Vec<Seen>, new: impl Iterator<Item = Seen>) -> Vec<Seen> {
+    let mut have: std::collections::HashSet<i64> = kept.iter().map(|k| k.id).collect();
+    kept.extend(new.filter(|s| have.insert(s.id)));
     kept.sort_by_key(|k| -k.at);
     kept.truncate(1000);
     kept
 }
+/// The form in which a group's apps hand matches to each other.
+type Told = (i64, i64, i32, u32, u8, u32, u32, u32, u32, u32);
+fn told(s: &Seen) -> Told {
+    (s.id, s.at, s.champ, s.queue, s.win as u8, s.kda.0, s.kda.1, s.kda.2, s.cs, s.secs)
+}
+fn heard(t: Told) -> Seen {
+    Seen { id: t.0, at: t.1, champ: t.2, queue: t.3, win: t.4 == 1, kda: (t.5, t.6, t.7), cs: t.8, secs: t.9 }
+}
+/// Tell the group what this app has seen of a player. Gives back everything anybody saw, if that is more.
+pub fn share(p: &Profile, group: &Host) -> Option<Vec<Seen>> {
+    let body = serde_json::json!({ "name": p.name, "tag": p.tag, "region": region()?, "games": p.seen.iter().map(told).collect::<Vec<_>>() });
+    let got = group.tell(&format!("/history/{}", p.puuid.to_ascii_lowercase()), body.to_string().as_bytes()).ok()?;
+    let got: Vec<Told> = serde_json::from_slice(&got).ok()?;
+    let all = join(p.seen.clone(), got.into_iter().map(heard));
+    if all.len() == p.seen.len() || !file_name(&p.puuid) {
+        return None;
+    }
+    let _ = std::fs::write(folder().join("games").join(format!("{}.json", p.puuid)), serde_json::to_vec(&all).unwrap_or_default());
+    Some(all)
+}
+fn file_name(puuid: &str) -> bool {
+    !puuid.is_empty() && puuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
 fn remember_games(puuid: &str, new: &[Match]) -> Vec<Seen> {
     // It becomes a file name.
-    let ok = !puuid.is_empty() && puuid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let ok = file_name(puuid);
     let file = folder().join("games").join(format!("{puuid}.json"));
     let kept: Vec<Seen> = if ok { std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() } else { vec![] };
     let all = merge(kept.clone(), new);
@@ -1080,10 +1103,12 @@ pub struct Config {
     pub speed: u8,
     /// Keep an entry in the Start menu, so that Windows search finds the app.
     pub start_menu: bool,
+    /// Pool match histories with the group.
+    pub share: bool,
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { overlay: true, lanes_on_tab: true, cs: true, size: 1, at: (0.5, 0.012), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true }
+        Config { overlay: true, lanes_on_tab: true, cs: true, size: 1, at: (0.5, 0.012), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true, share: true }
     }
 }
 impl Config {
@@ -1196,6 +1221,15 @@ mod tests {
             }
             std::fs::remove_dir_all(&base).unwrap();
         }
+    }
+    #[test]
+    fn matches_of_the_group_are_added_once() {
+        let s = |id: i64, at: i64| Seen { id, at, champ: 29, queue: 420, win: id % 2 == 0, kda: (1, 2, 3), cs: 200, secs: 1800 };
+        let wire = serde_json::to_string(&told(&s(4, 40))).unwrap();
+        assert_eq!(wire, "[4,40,29,420,1,1,2,3,200,1800]");
+        assert_eq!(heard(serde_json::from_str(&wire).unwrap()), s(4, 40));
+        let all = join(vec![s(3, 30), s(1, 10)], [s(4, 40), s(3, 30), s(2, 20), s(2, 20)].into_iter());
+        assert_eq!(all.iter().map(|m| m.id).collect::<Vec<_>>(), [4, 3, 2, 1]);
     }
     /// Against the League client that is open right now. Prints numbers only:
     /// cargo test real_client -- --ignored --nocapture

@@ -11,7 +11,7 @@ const tls = { key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFile
 const PASS = "secret";
 const AUTH = "Basic " + Buffer.from("riot:" + PASS).toString("base64");
 
-const people = { "Demo Player#NA1": "p-1", "Níght Öwl#777": "p-2", "Zed Main#102": "p-3", "Jinx Main#103": "p-4", "Garen Main#100": "p-5" };
+const people = { "Demo Player#NA1": "0a1b2c3d-1111-2222-3333-444455556666", "Níght Öwl#777": "p-2", "Zed Main#102": "p-3", "Jinx Main#103": "p-4", "Garen Main#100": "p-5" };
 const champs = [103, 64, 222, 412, 86, 157, 238];
 const history = (puuid) => ({
   games: {
@@ -31,12 +31,12 @@ const more = (i) => ({ totalDamageTaken: 14000 + ((i * 6100) % 21000), damageDea
 const spells = (i) => ({ spell1Id: [14, 11, 14, 21, 3][i % 5], spell2Id: 4 });
 // The rest of a match from the history: nine others around the player.
 function match(id) {
-  const mine = history("p-1").games.games.find((g) => g.gameId === id);
+  const mine = history("0a1b2c3d-1111-2222-3333-444455556666").games.games.find((g) => g.gameId === id);
   if (!mine || id === 9003) return undefined;
   const me = mine.participants[0], cs = [1, 2, 0, 22, 25, 122, 254, 238, 51, 117];
   return { ...mine, participants: cs.map((c, i) => (i === 2 ? { ...me, ...spells(2), teamId: 100, stats: { ...me.stats, ...more(2) } } : {
       participantId: i + 1, teamId: i < 5 ? 100 : 200, championId: c, ...spells(i), stats: { ...more(i), win: i < 5 === me.stats.win, kills: (i * 5) % 11, deaths: 2 + (i % 6), assists: (i * 3) % 14, champLevel: 12 + (i % 6), goldEarned: 8000 + ((i * 1700) % 7000), totalDamageDealtToChampions: 6000 + ((i * 7919) % 24000), visionScore: 12 + i * 4, totalMinionsKilled: 30 + ((i * 47) % 200), item0: 3071, item1: 3047, item2: 3065, item6: 3340 } })),
-    participantIdentities: cs.map((_, i) => ({ participantId: i + 1, player: i === 2 ? { puuid: "p-1", gameName: "Demo Player", tagLine: "NA1" } : i === 8 ? {} : { puuid: "x" + i, gameName: ["Night Owl", "Tall Order", "", "Small Wave", "Warded", "Long Lane", "Pathing", "Midnight", "", "Peel"][i], tagLine: "NA" + i } })),
+    participantIdentities: cs.map((_, i) => ({ participantId: i + 1, player: i === 2 ? { puuid: "0a1b2c3d-1111-2222-3333-444455556666", gameName: "Demo Player", tagLine: "NA1" } : i === 8 ? {} : { puuid: "x" + i, gameName: ["Night Owl", "Tall Order", "", "Small Wave", "Warded", "Long Lane", "Pathing", "Midnight", "", "Peel"][i], tagLine: "NA" + i } })),
     teams: [100, 200].map((teamId, t) => ({ teamId, win: "Win", towerKills: 9 - t * 6, dragonKills: 3 - t * 2, baronKills: 1 - t, bans: [84, 157, 11, 555, 53].map((c, i) => ({ championId: c + t * 0, pickTurn: i })) })) };
 }
 const events = (m) => [
@@ -67,7 +67,7 @@ function client(url, q, body) {
     return { puuid, gameName, tagLine, summonerLevel: 412, profileIconId: 588 };
   };
   if (p === "/lol-gameflow/v1/gameflow-phase") return "None";
-  if (p === "/lol-summoner/v1/current-summoner") return person("p-1");
+  if (p === "/lol-summoner/v1/current-summoner") return person("0a1b2c3d-1111-2222-3333-444455556666");
   if (p === "/lol-summoner/v1/alias/lookup") {
     const want = `${url.searchParams.get("gameName")}#${url.searchParams.get("tagLine")}`.toLowerCase();
     const n = Object.keys(people).find((k) => k.toLowerCase() === want);
@@ -81,7 +81,7 @@ function client(url, q, body) {
   if (p.startsWith("/lol-match-history/v1/games/")) return match(Number(p.split("/").pop()));
   if (p.startsWith("/lol-match-history/v1/game-timelines/")) return { frames: Array.from({ length: 31 }, (_, m) => ({ participantFrames: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [i + 1, { participantId: i + 1, totalGold: 500 + m * 380 + Math.round((i < 5 ? 1 : -1) * Math.sin(m / 5) * m * 12), xp: m * (440 + i * 9), minionsKilled: m * (5 + (i % 4)), jungleMinionsKilled: 0 }])), events: events(m) })) };
   if (p.endsWith("/champion-mastery")) return [103, 64, 222, 412, 86, 157, 238, 1, 22, 99].map((championId, i) => ({ championId, championLevel: 30 - i * 3, championPoints: 400000 >> i }));
-  const id = p.split("/").find((s) => s.startsWith("p-"));
+  const id = p.split("/").find((s) => Object.values(people).includes(s));
   if (p.startsWith("/lol-summoner/v1/summoners-by-puuid-cached/")) return person(id);
   if (p.startsWith("/lol-ranked/v1/ranked-stats/"))
     return { queues: [{ queueType: "RANKED_SOLO_5x5", tier: "EMERALD", division: "II", leaguePoints: 64, wins: 87, losses: 74 }, { queueType: "RANKED_FLEX_SR", tier: "GOLD", division: "I", leaguePoints: 12, wins: 9, losses: 0 }] };

@@ -309,6 +309,8 @@ pub struct Orders {
     pub key: Mutex<Option<String>>,
     pub relay: Mutex<Option<Relay>>,
     pub on: Mutex<bool>,
+    /// Pool match histories with the group.
+    pub share: std::sync::atomic::AtomicBool,
     /// Goes up with every paste, so that the same key gets another chance.
     pub pasted: AtomicU32,
 }

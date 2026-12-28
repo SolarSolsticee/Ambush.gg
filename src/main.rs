@@ -292,7 +292,7 @@ impl App {
             let overlay = Overlay::new(&gfx, over, desk.CreateDesktopWindowTarget(over, true)?)?;
             let cfg = Config::load();
             let motion = look::motion(cfg.calm, cfg.speed);
-            let work = Work::start(hwnd, cfg.collect);
+            let work = Work::start(hwnd, cfg.collect, cfg.share);
             let field = Field { focus: true, ..Default::default() };
             Ok(App {
                 hwnd,
@@ -791,6 +791,10 @@ impl App {
                 self.set(|c| c.start_menu = !c.start_menu);
                 shortcut::keep(self.st.cfg.start_menu);
             }
+            Act::Share => {
+                self.set(|c| c.share = !c.share);
+                self.work.share(self.st.cfg.share);
+            }
             Act::Collect => {
                 self.set(|c| c.collect = !c.collect);
                 self.work.collect(self.st.cfg.collect);
@@ -1002,6 +1006,14 @@ impl App {
                     whole |= self.st.page == Page::Players;
                 }
                 News::Profile(..) => {}
+                News::History(puuid, all) => {
+                    if let Look::Done(p) = &mut self.st.look {
+                        if p.puuid == puuid {
+                            p.seen = all;
+                            page |= self.st.page == Page::Players;
+                        }
+                    }
+                }
                 News::Detail(id, d) => {
                     if let Some(o) = self.st.opened.as_mut().filter(|o| o.of.id == id) {
                         o.seat = d.as_ref().and_then(|d| insight::mine(d, &o.of)).map_or(1, |l| l.seat);

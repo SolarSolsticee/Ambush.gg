@@ -1,7 +1,7 @@
 // The Ambush.GG relay: holds the Riot key, so that friends can use the app without ever seeing it,
 // and counts ranked matches for the tier list and the builds, day and night, without anybody's PC.
 // It answers only to people with the code, and passes on only the three questions the app needs.
-// Secrets (set by setup.ps1): RIOT_KEY, INVITE. Setting (wrangler.toml): REGION, whose matches are counted.
+// Secrets (set by setup.ps1): RIOT_KEY, INVITE, and SUPABASE_URL and SUPABASE_KEY for a shared history. Setting (wrangler.toml): REGION, whose matches are counted.
 
 const SERVERS = {
   NA: ["na1", "americas"], BR: ["br1", "americas"], LAN: ["la1", "americas"], LAS: ["la2", "americas"],
@@ -24,6 +24,7 @@ const ROLES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
 const SHARDS = 16;
 /** Until a new patch has this many matches, the list of the last one is shown. */
 const ENOUGH = 300;
+const COPY = 6 * 3_600_000;
 
 const say = (status, body = {}) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
@@ -36,9 +37,42 @@ async function same(a, b) {
 // One place for everybody, so that the requests are counted together.
 const gate = (env) => env.GATE.get(env.GATE.idFromName("gate"));
 
+// ---------- the group's memory, in Supabase ----------
+
+/** Null without a database; everything else works without one. */
+async function database(env, path, body, more = {}) {
+  const base = env.SUPABASE_URL?.trim().replace(/\/+$/, ""), key = env.SUPABASE_KEY?.trim();
+  if (!base || !key) return null;
+  return fetch(base + "/rest/v1/" + path, { method: "POST", headers: { apikey: key, "content-type": "application/json", ...more }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+}
+const words = (s, most) => typeof s === "string" && s.trim().length > 0 && s.length <= most;
+/** Takes the matches one app has seen of a player, and answers with those that anybody has seen. */
+async function history(request, env, who) {
+  if (Number(request.headers.get("content-length")) > 300_000) return say(413);
+  let b;
+  try {
+    b = JSON.parse(await request.text());
+  } catch {
+    return say(400);
+  }
+  const game = (g) => Array.isArray(g) && g.length === 10 && g.every((n) => Number.isSafeInteger(n) && n >= 0) && g[0] > 0 && g[1] < 4e12 && g.slice(5, 9).every((n) => n < 32_000) && [2, 3, 9].every((i) => g[i] < 2e9);
+  if (!words(b?.name, 40) || !words(b.tag, 10) || !/^[A-Z0-9]{2,5}$/.test(b.region) || !Array.isArray(b.games) || b.games.length > 1000 || !b.games.every(game)) return say(400);
+  try {
+    const r = await database(env, "rpc/share_matches", { who, player_name: b.name, player_tag: b.tag, player_region: b.region, games: b.games });
+    if (!r) return say(404);
+    if (r.ok) return say(200, await r.text());
+    console.log("the database answered", r.status);
+  } catch (e) {
+    console.log("no database:", e?.message);
+  }
+  return say(503);
+}
+
 export default {
   async fetch(request, env) {
     if (!(await same(request.headers.get("x-am-bush"), env.INVITE))) return say(401);
+    const who = new URL(request.url).pathname.match(/^\/history\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/)?.[1];
+    if (who) return request.method === "POST" ? history(request, env, who) : say(405);
     if (request.method !== "GET") return say(405);
     return gate(env).fetch(request);
   },
@@ -191,6 +225,7 @@ export class Gate {
     } catch (e) {
       console.log("counting stumbled:", e?.message);
     }
+    await this.copy();
     // One row a turn: the free plan allows 100,000 a day, and this comes to about 76,000.
     this.save("turn", { meta: this.meta, fresh: this.fresh });
     this.remember();
@@ -247,6 +282,20 @@ export class Gate {
     }
     if (this.fresh.length >= KEEP_EVERY || m.next >= this.players.length) this.keep();
     return PAUSE;
+  }
+  /** Keep a copy of the list in the database, four times a day. */
+  async copy() {
+    const m = this.meta, now = Date.now();
+    if (!m.matches || now - (m.copied ?? 0) < COPY) return;
+    try {
+      const { patch, region, matches, ...data } = this.list();
+      const r = await database(this.env, "tier_lists?on_conflict=patch,region", { patch, region, matches, data, updated_at: new Date(now).toISOString() }, { prefer: "resolution=merge-duplicates,return=minimal" });
+      if (r && !r.ok) console.log("no copy of the list:", r.status);
+      m.copied = !r || r.ok ? now : now - COPY + 3_600_000;
+    } catch (e) {
+      console.log("no copy of the list:", e?.message);
+      m.copied = now - COPY + 3_600_000;
+    }
   }
   trouble(r) {
     if (r.ours) return PAUSE;
