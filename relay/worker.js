@@ -1,4 +1,4 @@
-// The Ambush.gg relay: holds the Riot key, so that friends can use the app without ever seeing it,
+// The Ambush.GG relay: holds the Riot key, so that friends can use the app without ever seeing it,
 // and counts ranked matches for the tier list and the builds, day and night, without anybody's PC.
 // It answers only to people with the code, and passes on only the three questions the app needs.
 // Secrets (set by setup.ps1): RIOT_KEY, INVITE. Setting (wrangler.toml): REGION, whose matches are counted.

@@ -411,7 +411,7 @@ impl State {
             q.text(n, a.cut_top(18.0), style(11.0, 400, p.dim).center());
         }
         if k.runes.is_empty() && k.items.is_empty() {
-            return empty(q, r, '\u{E9D2}', "Builds are on their way", "These matches were counted before Ambush.gg looked at builds. New ones fill this in.", p);
+            return empty(q, r, '\u{E9D2}', "Builds are on their way", "These matches were counted before Ambush.GG looked at builds. New ones fill this in.", p);
         }
         let mut two = r.cut_top(372.0);
         r.cut_top(12.0);

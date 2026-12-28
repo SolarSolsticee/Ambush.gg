@@ -236,7 +236,7 @@ impl State {
     pub fn champs(&self, q: &mut Painter, mut r: Rect, d: &Profile, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
         let rows = data::champions(d, self.kind);
         let n = rows.iter().map(|r| r.games).sum::<u32>();
-        let note = format!("From {n} matches Ambush.gg has seen. The client only shows the latest 20, so this grows each time you look.");
+        let note = format!("From {n} matches Ambush.GG has seen. The client only shows the latest 20, so this grows each time you look.");
         q.text(&note, r.cut_top(34.0), style(12.0, 400, p.faint));
         if rows.is_empty() {
             q.text("No matches of this kind yet.", r.cut_top(40.0), style(13.0, 400, p.dim));
@@ -297,7 +297,7 @@ impl State {
         let f = match &self.friends {
             None => return empty(q, r, '\u{E895}', "Asking the client\u{2026}", "", p),
             Some(Err(LookupError::NoClient)) => return empty(q, r, '\u{E7FC}', "League isn\u{2019}t open", "Open it and sign in to see what your friends are playing.", p),
-            Some(Err(_)) => return empty(q, r, '\u{E783}', "The client could not answer", "Ambush.gg tries again in a few seconds.", p),
+            Some(Err(_)) => return empty(q, r, '\u{E783}', "The client could not answer", "Ambush.GG tries again in a few seconds.", p),
             Some(Ok(f)) if f.is_empty() => return empty(q, r, '\u{E716}', "Nobody is around", "Friends show up here when they are in League.", p),
             Some(Ok(f)) => f,
         };
@@ -385,7 +385,7 @@ impl State {
                     Some(Err(WatchError::BadKey)) => ('\u{E8D7}', "Riot doesn\u{2019}t know this key", "It ended or was replaced. Sign in at developer.riotgames.com, press Regenerate, copy it, then:"),
                     Some(Err(WatchError::BadInvite)) => ('\u{E8D7}', "This invite no longer works", "Ask whoever runs your group for the new link, copy it, then:"),
                     Some(Err(WatchError::NoGame)) => ('\u{E7FC}', "No game to show", "They are not playing, or it is a mode that Riot doesn\u{2019}t show."),
-                    Some(Err(WatchError::NoRegion)) => ('\u{E7FC}', "Open League first", "Ambush.gg has to know your region."),
+                    Some(Err(WatchError::NoRegion)) => ('\u{E7FC}', "Open League first", "Ambush.GG has to know your region."),
                     Some(Err(WatchError::Busy)) => ('\u{E823}', "Too many requests", "Riot allows 100 in two minutes. Try again in a moment."),
                     _ => ('\u{E783}', "Riot could not answer", "Try again in a moment."),
                 };
@@ -508,9 +508,9 @@ impl State {
                 Shared => ("Nothing here yet", "The relay has just started counting. Give it about an hour."),
                 BadKey => ("Riot doesn\u{2019}t know this key", "It ended or was replaced. Sign in at developer.riotgames.com, press Regenerate, copy it, then:"),
                 Checking => ("Checking the key\u{2026}", ""),
-                Waiting => ("Riot isn\u{2019}t answering", "It may be busy. Ambush.gg tries again within two minutes."),
+                Waiting => ("Riot isn\u{2019}t answering", "It may be busy. Ambush.GG tries again within two minutes."),
                 Off => ("Gathering is paused", "Switch it on in the settings."),
-                NoRegion => ("Open League once", "Ambush.gg has to know which region to look at."),
+                NoRegion => ("Open League once", "Ambush.GG has to know which region to look at."),
                 _ => ("Counting matches\u{2026}", "A champion shows up after 20 games in a role. Give it about an hour for a first picture."),
             };
             empty(q, r, '\u{E9D2}', a, b, p);

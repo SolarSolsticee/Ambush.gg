@@ -61,7 +61,7 @@ impl Host {
     fn open(name: &str, port: u16, local: bool, auth: Option<String>) -> std::result::Result<Host, Fail> {
         unsafe {
             let access = if local { WINHTTP_ACCESS_TYPE_NO_PROXY } else { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY };
-            let session = check(WinHttpOpen(w!("Ambush.gg"), access, PCWSTR::null(), PCWSTR::null(), 0))?;
+            let session = check(WinHttpOpen(w!("Ambush.GG"), access, PCWSTR::null(), PCWSTR::null(), 0))?;
             let wait = if local { 4000 } else { 10000 };
             let _ = WinHttpSetTimeouts(session.0, wait, wait, wait, wait);
             let conn = check(WinHttpConnect(session.0, &HSTRING::from(name), port, 0))?;

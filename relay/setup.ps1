@@ -52,6 +52,6 @@ foreach ($i in 1..12) {
 if ($riot -eq 200) { Write-Host 'The relay works and Riot accepts the key.' -ForegroundColor Green }
 elseif ($riot) { Write-Host "The relay works, but Riot answered $riot. For 401 or 403 run: setup.ps1 -NewKey" -ForegroundColor Yellow }
 else { Write-Host 'The relay does not answer yet. A new address can take a few minutes; run this again then.' -ForegroundColor Yellow }
-Write-Host "`nThe invite link, for you and your friends (Ambush.gg > Settings > Group invite > Paste link):"
+Write-Host "`nThe invite link, for you and your friends (Ambush.GG > Settings > Group invite > Paste link):"
 Write-Host "  $url/#$($links.code)`n" -ForegroundColor Cyan
 Write-Host 'It counts matches by itself from now on. The first tier list needs about an hour.'

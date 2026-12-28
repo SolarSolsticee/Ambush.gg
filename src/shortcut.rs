@@ -12,7 +12,7 @@ pub fn keep(on: bool) {
     if on && exe.starts_with(std::env::temp_dir()) {
         return;
     }
-    let at = PathBuf::from(roaming).join("Microsoft\\Windows\\Start Menu\\Programs\\Ambush.gg.lnk");
+    let at = PathBuf::from(roaming).join("Microsoft\\Windows\\Start Menu\\Programs\\Ambush.GG.lnk");
     if !on {
         let _ = std::fs::remove_file(at);
     } else if !leads_to(&at, &exe) {
@@ -38,7 +38,7 @@ fn write(at: &Path, exe: &Path) -> Result<()> {
         if let Some(d) = exe.parent() {
             l.SetWorkingDirectory(&HSTRING::from(d))?;
         }
-        l.SetDescription(&HSTRING::from("Ambush.gg: League of Legends stats, tier list and in-game overlay"))?;
+        l.SetDescription(&HSTRING::from("Ambush.GG: League of Legends stats, tier list and in-game overlay"))?;
         l.cast::<IPersistFile>()?.Save(&HSTRING::from(at), true)
     }
 }

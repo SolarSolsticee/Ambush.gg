@@ -1,6 +1,6 @@
-// A pretend League client and a pretend running game, for trying Ambush.gg without League.
+// A pretend League client and a pretend running game, for trying Ambush.GG without League.
 //   node tools/mock.mjs <folder with key.pem and cert.pem> [seconds into the game]
-// Writes a lockfile into that folder. Then start Ambush.gg with AMBUSH_LOCKFILE=<folder>\lockfile and AMBUSH_TEST=1.
+// Writes a lockfile into that folder. Then start Ambush.GG with AMBUSH_LOCKFILE=<folder>\lockfile and AMBUSH_TEST=1.
 import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";

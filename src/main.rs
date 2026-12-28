@@ -1,4 +1,4 @@
-//! Ambush.gg: a small companion for League of Legends. One native window, one strip over the game.
+//! Ambush.GG: a small companion for League of Legends. One native window, one strip over the game.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod data;
 mod http;
@@ -53,7 +53,7 @@ use work::{News, Work, WM_NEWS};
 fn logo() -> std::rc::Rc<smooth_compose::Bitmap> {
     smooth_compose::Bitmap::new(96, 96, include_bytes!("../res/logo.bgra").to_vec())
 }
-/// Tests get names of their own, so that they never meet the Ambush.gg somebody is using.
+/// Tests get names of their own, so that they never meet the Ambush.GG somebody is using.
 fn class() -> PCWSTR {
     if work::testing() { w!("AmBushMainTest") } else { w!("AmBushMain") }
 }
@@ -182,9 +182,9 @@ fn main() -> Result<()> {
         let k = GetDpiForSystem() as f32 / 96.0;
         let screen = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let (w, h) = ((960.0 * k) as i32, ((760.0 * k) as i32).min(screen.1 - 80));
-        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class(), w!("Ambush.gg"), WS_OVERLAPPEDWINDOW, (screen.0 - w) / 2, (screen.1 - h) / 2, w, h, None, None, Some(inst), None)?;
+        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class(), w!("Ambush.GG"), WS_OVERLAPPEDWINDOW, (screen.0 - w) / 2, (screen.1 - h) / 2, w, h, None, None, Some(inst), None)?;
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-        let over = CreateWindowExW(ex, class_over(), w!("Ambush.gg overlay"), WS_POPUP, 0, 0, 10, 10, None, None, Some(inst), None)?;
+        let over = CreateWindowExW(ex, class_over(), w!("Ambush.GG overlay"), WS_POPUP, 0, 0, 10, 10, None, None, Some(inst), None)?;
         let app = App::new(hwnd, over)?;
         APP.with(|a| *a.borrow_mut() = Some(app));
         // Makes the new frame count.
@@ -216,7 +216,7 @@ fn tray(hwnd: HWND, what: NOTIFY_ICON_MESSAGE) {
         if let Ok(m) = GetModuleHandleW(None) {
             n.hIcon = LoadIconW(Some(m.into()), PCWSTR(1 as _)).unwrap_or_default();
         }
-        for (d, s) in n.szTip.iter_mut().zip("Ambush.gg".encode_utf16()) {
+        for (d, s) in n.szTip.iter_mut().zip("Ambush.GG".encode_utf16()) {
             *d = s;
         }
         let _ = Shell_NotifyIconW(what, &n);
@@ -411,7 +411,7 @@ impl App {
         let max = unsafe { IsZoomed(self.hwnd) }.as_bool();
         let _ = self.chrome.paint(w, TITLE, k, |q| {
             if w > 620.0 {
-                q.text("Ambush.gg", rect(SIDE + 30.0, 12.0, 90.0, 34.0), style(15.0, 700, p.text));
+                q.text("Ambush.GG", rect(SIDE + 30.0, 12.0, 90.0, 34.0), style(15.0, 700, p.text));
             }
             q.fill(segs, 17.0, p.well);
         });
@@ -1431,7 +1431,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
 unsafe fn menu(h: HWND) {
     let Ok(m) = CreatePopupMenu() else { return };
     let on = with(|a| a.st.cfg.overlay).unwrap_or(false);
-    let _ = AppendMenuW(m, MF_STRING, 1, w!("Open Ambush.gg"));
+    let _ = AppendMenuW(m, MF_STRING, 1, w!("Open Ambush.GG"));
     let _ = AppendMenuW(m, if on { MF_STRING | MF_CHECKED } else { MF_STRING }, 2, w!("In-game overlay"));
     let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(m, MF_STRING, 3, w!("Quit"));

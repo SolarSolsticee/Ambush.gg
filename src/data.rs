@@ -192,7 +192,7 @@ pub struct Match {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Profile {
     pub puuid: String,
-    /// Every match Ambush.gg ever saw of them, newest first.
+    /// Every match Ambush.GG ever saw of them, newest first.
     pub seen: Vec<Seen>,
     /// Champion → mastery level and points
     pub mastery: HashMap<i32, (u32, u32)>,
@@ -773,7 +773,7 @@ pub fn picking() -> Option<(i32, u8)> {
     (champ > 0).then_some((champ, role))
 }
 
-const PAGE: &str = "Ambush.gg";
+const PAGE: &str = "Ambush.GG";
 /// What the page was called before.
 const OLD_PAGE: &str = "AM-BUSH";
 /// Put a rune page into the client. Only ever replaces the page that came from here.
@@ -798,7 +798,7 @@ pub fn use_runes(champ: &str, runes: &str, shards: &str) -> Result<(), &'static 
     const LOST: &str = "The client did not take it";
     let h = client().ok_or("Open League first")?;
     let pages: Vec<Have> = h.json("/lol-perks/v1/pages").map_err(|_| LOST)?;
-    if let Some(ours) = pages.iter().find(|p| p.is_deletable && (p.name.starts_with(PAGE) || p.name.starts_with(OLD_PAGE))) {
+    if let Some(ours) = pages.iter().find(|p| p.is_deletable && [PAGE, OLD_PAGE].iter().any(|n| p.name.get(..n.len()).is_some_and(|start| start.eq_ignore_ascii_case(n)))) {
         h.delete(&format!("/lol-perks/v1/pages/{}", ours.id)).map_err(|_| LOST)?;
     } else if !h.json::<Room>("/lol-perks/v1/inventory").map_err(|_| LOST)?.can_add_custom_page {
         return Err("No room for another rune page. Delete one in League first");
@@ -914,7 +914,7 @@ impl Names {
 }
 /// The app was called Ward, then AM-BUSH; what it had saved moves along.
 fn home(base: &std::path::Path) -> PathBuf {
-    let new = base.join("Ambush.gg");
+    let new = base.join("Ambush.GG");
     if !new.exists() {
         for old in ["AM-BUSH", "Ward"].map(|n| base.join(n)) {
             if old.join("names.json").exists() {
@@ -1190,8 +1190,8 @@ mod tests {
             std::fs::write(base.join(was).join("names.json"), "x").unwrap();
             std::fs::write(base.join(was).join("key.bin"), "k").unwrap();
             for _ in 0..2 {
-                assert_eq!(home(&base), base.join("Ambush.gg"));
-                assert_eq!(std::fs::read(base.join("Ambush.gg/key.bin")).unwrap(), b"k");
+                assert_eq!(home(&base), base.join("Ambush.GG"));
+                assert_eq!(std::fs::read(base.join("Ambush.GG/key.bin")).unwrap(), b"k");
                 assert!(!base.join(was).exists());
             }
             std::fs::remove_dir_all(&base).unwrap();

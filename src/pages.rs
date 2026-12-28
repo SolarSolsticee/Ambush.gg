@@ -250,7 +250,7 @@ impl State {
             Look::Loading => empty(q, r, '\u{E895}', "Looking them up\u{2026}", "", p),
             Look::Lost(e) => {
                 let (icon, a, b) = match e {
-                    LookupError::NoClient => ('\u{E7FC}', "League isn\u{2019}t open", "Ambush.gg looks players up through your own League client. Open it, sign in and try again."),
+                    LookupError::NoClient => ('\u{E7FC}', "League isn\u{2019}t open", "Ambush.GG looks players up through your own League client. Open it, sign in and try again."),
                     LookupError::NoTag => ('\u{E8EC}', "Add the tag", "Riot names have two parts, like Name#TAG."),
                     LookupError::NotFound => ('\u{E721}', "Nobody by that name", "Check the spelling and the tag. Only players of your own region can be found."),
                     LookupError::Failed => ('\u{E783}', "The client could not answer", "Wait a moment and try again."),
@@ -532,7 +532,7 @@ impl State {
         hits.push(Hit { at: c, radius: 16.0, act: Act::Collect });
         r.cut_top(12.0);
         q.text("The overlay needs League\u{2019}s window mode set to Borderless or Windowed.", r.cut_top(22.0), style(12.0, 400, p.faint));
-        let legal = "Ambush.gg isn\u{2019}t endorsed by Riot Games and doesn\u{2019}t reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
+        let legal = "Ambush.GG isn\u{2019}t endorsed by Riot Games and doesn\u{2019}t reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
         q.text(legal, r.cut_top(60.0), smooth_compose::TextStyle { wrap: true, ..style(11.0, 400, p.faint) });
     }
 }

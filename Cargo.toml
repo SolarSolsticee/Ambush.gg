@@ -34,7 +34,7 @@ features = [
 name = "ambush"
 version = "0.1.0"
 edition = "2021"
-description = "Ambush.gg: a small native companion for League of Legends"
+description = "Ambush.GG: a small native companion for League of Legends"
 
 [dependencies]
 smooth-shapes.workspace = true
