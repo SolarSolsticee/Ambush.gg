@@ -10,7 +10,8 @@ administrator rights, and starts the app. It is not signed, so Windows may ask f
 under *Settings → Apps*. The setup is the same program as `ambush.exe`; that one also runs from any folder without being installed.
 
 **Updates**: an installed copy asks GitHub for a new version when it starts and every six hours, checks its SHA-256, and changes over once the window is closed
-and no game is running. *Settings* shows the version and can restart into the new one at once. Loose copies are not updated.
+and no game is running. It also looks when the window is opened again after a while.
+*Settings* shows the version, looks at once if asked, and says what went wrong if it did; *Update ready* at the top restarts into the new one. Loose copies are not updated.
 
 Closing the window keeps it in the tray, so the overlay works; quit it from the tray icon.
 `ambush.exe --tray` starts it without the window.

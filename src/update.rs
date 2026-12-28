@@ -7,7 +7,8 @@ use serde::Deserialize;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, LPARAM, WPARAM};
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
@@ -199,46 +200,115 @@ fn sha256(b: &[u8]) -> String {
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut out) }.is_ok();
     if ok { out.iter().map(|b| format!("{b:02x}")).collect() } else { String::new() }
 }
+/// How the search for a new version stands.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Search {
+    #[default]
+    NotYet,
+    Looking,
+    Latest,
+    /// This version lies ready for the next start.
+    Ready(String),
+    Failed(Trouble),
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trouble {
+    NoAnswer,
+    Busy,
+    Odd,
+    Damaged,
+    Blocked,
+}
+impl Trouble {
+    pub fn text(self) -> &'static str {
+        match self {
+            Trouble::NoAnswer => "Couldn\u{2019}t reach GitHub. Check the connection, or whether a firewall blocks Ambush.GG",
+            Trouble::Busy => "GitHub wants a break. Try again in an hour",
+            Trouble::Odd => "GitHub gave an unexpected answer. Try again later",
+            Trouble::Damaged => "The download arrived damaged. Try again",
+            Trouble::Blocked => "Couldn\u{2019}t replace the program. An antivirus may be blocking it",
+        }
+    }
+}
+impl From<Fail> for Trouble {
+    fn from(f: Fail) -> Trouble {
+        match f {
+            Fail::Offline => Trouble::NoAnswer,
+            Fail::Status(403 | 429) => Trouble::Busy,
+            Fail::Status(_) => Trouble::Odd,
+        }
+    }
+}
 /// Fetches a newer version, if there is one, and puts it in place for the next start.
-fn check(have: &str) -> Result<Option<String>, Fail> {
+fn check(have: &str) -> Result<Option<String>, Trouble> {
     // Tests bring a GitHub of their own.
     let test = std::env::var("AMBUSH_UPDATE").ok().filter(|_| crate::work::testing()).and_then(|p| p.parse().ok());
     let host = |name| test.map_or_else(|| Host::remote(name), |p| Host::local(p, None));
     let r: Release = host("api.github.com")?.json("/repos/SolarSolsticee/Ambush.gg/releases/latest")?;
     let Some((v, path, sum)) = newer(r, have) else { return Ok(None) };
-    let dir = place().ok_or(Fail::Offline)?;
+    let dir = place().ok_or(Trouble::Blocked)?;
     // A release under a wrong number would otherwise be installed again and again.
     if std::fs::read(dir.join(EXE)).is_ok_and(|b| sha256(&b) == sum) {
         return Ok(None);
     }
     let exe = host("github.com")?.get(&path)?;
     if !exe.starts_with(b"MZ") || sha256(&exe) != sum {
-        return Err(Fail::Status(0));
+        return Err(Trouble::Damaged);
     }
-    std::fs::write(dir.join("ambush.new.exe"), exe).and_then(|_| swap(&dir)).map_err(|_| Fail::Offline)?;
+    std::fs::write(dir.join("ambush.new.exe"), exe).and_then(|_| swap(&dir)).map_err(|_| Trouble::Blocked)?;
     Ok(Some(v))
 }
+/// Why to look before it is time.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Nudge {
+    /// Somebody pressed the button.
+    Asked,
+    /// The window was opened. Not worth it if it was just looked.
+    Opened,
+}
 /// Looks for new versions for as long as the program runs.
-pub fn look_out(tell: impl Fn(String) + Send + 'static) {
+pub fn look_out(tell: impl Fn(Search) + Send + 'static) -> Sender<Nudge> {
+    let (nudge, nudged) = channel();
     if !installed() {
-        return;
+        return nudge;
     }
     std::thread::spawn(move || {
         let mut have = FULL.to_string();
-        std::thread::sleep(Duration::from_secs(if crate::work::testing() { 1 } else { 20 }));
+        let mut ready = false;
+        let mut wait = Duration::from_secs(if crate::work::testing() { 1 } else { 20 });
+        let mut last: Option<Instant> = None;
+        let fresh = Duration::from_secs(if crate::work::testing() { 2 } else { 600 });
         loop {
-            let secs = match check(&have) {
+            let until = Instant::now() + wait;
+            loop {
+                match nudged.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(Nudge::Opened) if last.is_none_or(|l| l.elapsed() < fresh) => {}
+                    Ok(_) | Err(RecvTimeoutError::Timeout) => break,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            // One that lies ready stays on show while a newer one still is looked for.
+            if !ready {
+                tell(Search::Looking);
+            }
+            let got = check(&have);
+            last = Some(Instant::now());
+            wait = Duration::from_secs(if got.is_ok() { 6 * 3600 } else { 900 });
+            // Whoever pressed twice meant it once.
+            while nudged.try_recv().is_ok() {}
+            match got {
                 Ok(Some(v)) => {
                     have = v.clone();
-                    tell(v);
-                    6 * 3600
+                    ready = true;
+                    tell(Search::Ready(v));
                 }
-                Ok(None) => 6 * 3600,
-                Err(_) => 3600,
-            };
-            std::thread::sleep(Duration::from_secs(secs));
+                _ if ready => {}
+                Ok(None) => tell(Search::Latest),
+                Err(e) => tell(Search::Failed(e)),
+            }
         }
     });
+    nudge
 }
 /// Start the version that lies ready. It waits until this one is gone.
 pub fn renew(hidden: bool) -> bool {
@@ -281,6 +351,10 @@ mod tests {
         assert_eq!(get("v1.1", SETUP, "https://github.com/somebody/else/releases/download/v1.1/x.exe", sum), None);
         assert_eq!(get("v1.1", SETUP, &url, "null"), None);
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    #[test]
+    fn troubles_have_names() {
+        assert_eq!([Fail::Offline, Fail::Status(403), Fail::Status(429), Fail::Status(500)].map(Trouble::from), [Trouble::NoAnswer, Trouble::Busy, Trouble::Busy, Trouble::Odd]);
     }
     #[test]
     fn a_new_program_takes_the_place_of_the_old() {

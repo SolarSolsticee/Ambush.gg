@@ -37,8 +37,7 @@ pub enum News {
     /// The champion being picked right now, and the role.
     Picking(Option<(i32, u8)>),
     Friends(std::result::Result<Vec<Friend>, LookupError>),
-    /// This version lies ready for the next start.
-    Update(String),
+    Update(crate::update::Search),
     Tiers(Option<Arc<Tiers>>, tiers::State),
     Watch(u32, std::result::Result<Board, WatchError>),
 }
@@ -62,6 +61,7 @@ pub struct Work {
     /// The same for the people in a game, and for the matches of a history.
     scouting: Arc<AtomicU32>,
     marking: Arc<AtomicU32>,
+    updates: Sender<crate::update::Nudge>,
     /// Somebody looks at the window.
     pub seen: Arc<AtomicBool>,
     pub news: Receiver<News>,
@@ -166,15 +166,18 @@ impl Work {
         std::thread::spawn(move || tiers::gather(o, n, |t, s| p.send(News::Tiers(t, s))));
 
         let p = post.clone();
-        crate::update::look_out(move |v| p.send(News::Update(v)));
+        let updates = crate::update::look_out(move |v| p.send(News::Update(v)));
         let again = post.clone();
         let seen = Arc::new(AtomicBool::new(false));
         let s = seen.clone();
         std::thread::spawn(move || watch(post, names, s));
-        Work { lookups, pics, asks, orders, watching: Default::default(), scouting: Default::default(), marking: Default::default(), seen, post: again, news }
+        Work { lookups, pics, asks, orders, watching: Default::default(), scouting: Default::default(), marking: Default::default(), seen, post: again, updates, news }
     }
     pub fn lookup(&self, id: u64, q: String) {
         let _ = self.lookups.send((id, q));
+    }
+    pub fn look_for_update(&self, why: crate::update::Nudge) {
+        let _ = self.updates.send(why);
     }
     pub fn detail(&self, id: i64) {
         let _ = self.asks.send(Ask::Detail(id));

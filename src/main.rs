@@ -330,7 +330,7 @@ impl App {
                 caret,
                 overlay,
                 work,
-                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: String::new() },
+                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default() },
                 pics: Pics::default(),
                 palette,
                 motion,
@@ -427,8 +427,14 @@ impl App {
             rect((w / 2.0 - wide / 2.0).max(152.0), 12.0, wide, 34.0)
         };
         let max = unsafe { IsZoomed(self.hwnd) }.as_bool();
+        // A new version takes the place of the name, where it is seen from every page.
+        let ready = matches!(self.st.update, update::Search::Ready(_));
+        let pill = rect(SIDE + 29.0, 15.0, 92.0, 28.0);
         let _ = self.chrome.paint(w, TITLE, k, |q| {
-            if w > 620.0 {
+            if ready {
+                q.fill(pill, 14.0, p.accent);
+                q.text("Update ready", pill, style(12.0, 600, p.on_accent).center());
+            } else if w > 620.0 {
                 q.text("Ambush.GG", rect(SIDE + 30.0, 12.0, 90.0, 34.0), style(15.0, 700, p.text));
             }
             q.fill(segs, 17.0, p.well);
@@ -455,6 +461,10 @@ impl App {
                 q.icon(g, a, 10.0, if over && act == Act::Close { smooth_shapes::color::Color::WHITE } else { p.text });
             });
             hits.push(Hit { at: r, radius: 17.0, act });
+        }
+        // After the buttons, because those are counted.
+        if ready {
+            hits.push(Hit { at: pill, radius: 14.0, act: Act::Renew });
         }
         let logo = &self.logo;
         self.icons[LOGO].paint(rect(SIDE - 8.0, 12.0, 32.0, 32.0), k, |q, a| q.image(logo, a, 0.0, 1.0));
@@ -815,6 +825,11 @@ impl App {
                 self.change(|s| s.role = r);
                 self.scroll_to(0.0, true);
             }
+            Act::Update => {
+                self.work.look_for_update(update::Nudge::Asked);
+                self.st.update = update::Search::Looking;
+                self.paint_page();
+            }
             Act::Renew => self.later.push(Later::Renew(self.hwnd, false)),
             Act::Install => {
                 if update::settle() {
@@ -998,7 +1013,7 @@ impl App {
     }
     /// A new version starts when nobody would notice.
     fn renew_unseen(&mut self) {
-        if !self.visible && self.st.game.is_none() && !self.st.update.is_empty() {
+        if !self.visible && self.st.game.is_none() && matches!(self.st.update, update::Search::Ready(_)) {
             self.later.push(Later::Renew(self.hwnd, true));
         }
     }
@@ -1026,6 +1041,7 @@ impl App {
     fn appear(&mut self) {
         if !std::mem::replace(&mut self.visible, true) {
             self.work.seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.work.look_for_update(update::Nudge::Opened);
             (self.st.has_key, self.st.has_invite) = (self.work.has_key(), self.work.has_invite());
             self.layout();
             self.fresh_at(self.scroll);
@@ -1127,7 +1143,11 @@ impl App {
                     page |= self.st.page == Page::Friends;
                 }
                 News::Update(v) => {
+                    let ready = matches!(v, update::Search::Ready(_));
                     self.st.update = v;
+                    if ready {
+                        self.paint_chrome();
+                    }
                     page |= self.st.page == Page::Settings;
                     self.renew_unseen();
                 }

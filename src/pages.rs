@@ -55,6 +55,8 @@ pub enum Act {
     DropInvite,
     Collect,
     Share,
+    /// Look for a new version.
+    Update,
     /// Restart into the new version.
     Renew,
     Install,
@@ -171,8 +173,7 @@ pub struct State {
     pub friends: Option<Result<Vec<Friend>, LookupError>>,
     pub tiers: Arc<Tiers>,
     pub tier_state: tiers::State,
-    /// A newer version that lies ready; empty if there is none.
-    pub update: String,
+    pub update: update::Search,
     pub role: u8,
     pub has_key: bool,
     pub has_invite: bool,
@@ -578,17 +579,20 @@ impl State {
         let c = r.cut_top(64.0);
         r.cut_top(GAP);
         let installed = update::installed();
-        let ready = format!("{} is ready and starts by itself when you close the window", self.update);
-        let (about, button) = match (installed, self.update.is_empty()) {
-            (false, _) => ("This copy stays as it is. Install it to get new versions by themselves", Some(("Install", Act::Install))),
-            (_, true) => ("New versions are installed by themselves", None),
-            _ => (&ready[..], Some(("Restart", Act::Renew))),
+        let (about, button) = match (installed, &self.update) {
+            (false, _) => ("This copy stays as it is. Install it to get new versions by themselves".into(), Some(("Install", Act::Install))),
+            (_, update::Search::Ready(v)) => (format!("{v} is ready and starts by itself when you close the window"), Some(("Restart", Act::Renew))),
+            (_, update::Search::Looking) => ("Looking for a new version\u{2026}".into(), None),
+            (_, update::Search::Latest) => ("This is the newest version. New ones are installed by themselves".into(), Some(("Check again", Act::Update))),
+            (_, update::Search::NotYet) => ("New versions are installed by themselves".into(), Some(("Check now", Act::Update))),
+            (_, update::Search::Failed(t)) => (t.text().into(), Some(("Try again", Act::Update))),
         };
-        label(q, c, &format!("Version {}", update::version()), about, p);
+        label(q, c, &format!("Version {}", update::version()), &about, p);
         if let Some((name, act)) = button {
             let b = rect(c.right() - 118.0, c.cy() - 17.0, 100.0, 34.0);
-            q.fill(b, 17.0, p.accent);
-            q.text(name, b, style(13.0, 600, p.on_accent).center());
+            let quiet = act == Act::Update;
+            q.fill(b, 17.0, if quiet { p.track } else { p.accent });
+            q.text(name, b, style(13.0, 600, if quiet { p.text } else { p.on_accent }).center());
             hits.push(Hit { at: b, radius: 17.0, act });
         }
         r.cut_top(12.0);
