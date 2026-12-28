@@ -75,8 +75,16 @@ reply = (url) => {
   const old = url.includes("OLD"), n = Number(url.match(/NA1_(\d+)/)?.[1] ?? 0);
   return JSON.stringify({ info: { gameVersion: old ? "16.23.9.9" : "16.24.735.1", gameDuration: n === 7 ? 200 : 1800, participants: [seat(103, "MIDDLE", n % 4 > 0), seat(238, "MIDDLE", n % 4 === 0), seat(1, "", true)], teams: [{ bans: [{ championId: 157 }] }, { bans: [{ championId: 157 }, { championId: -1 }] }] } });
 };
-const run = async (turns) => { for (let i = 0; i < turns; i++) { await gate.alarm(); assert.ok(alarm > now); now = alarm; } };
+// Cloudflare forgets everything in memory between two turns, so this does too.
+const run = async (turns) => { for (let i = 0; i < turns; i++) { gate = boot(); await gate.alarm(); assert.ok(alarm > now); now = alarm; } };
 asked = [];
+// The first few are safe long before everything is written down together.
+await run(22);
+gate = boot();
+const early = (await (await call("/hello", FRIEND)).json()).matches;
+assert.ok(early > 5 && early < 39, `${early} after a few turns`);
+assert.equal(gate.counts["103-2"].games, early, "the counts know every match");
+assert.ok(wrote < 4000);
 await run(90);
 const list = async () => (await call("/tiers", FRIEND)).json();
 let t = await list();
@@ -93,12 +101,13 @@ assert.equal((await list()).matches, 39);
 // Never too fast for Riot, with room left for people.
 const big = Array.from({ length: 400 }, (_, i) => "p" + i);
 [gate.players, gate.meta.next, gate.meta.pending] = [big, 0, []];
+gate.save("players", big); gate.keep();
 asked = [];
 const from = now;
 await run(60);
 assert.ok(asked.length / ((now - from) / 121_000) <= 76, `${asked.length} in ${(now - from) / 1000}s`);
 // A new patch starts over, but the old list stays until there is enough of the new one.
-gate.meta.matches = 5000;
+gate.meta.matches = 5000; gate.keep();
 version = "17.1.1"; now += 4_000_000;
 await run(3);
 t = await list();

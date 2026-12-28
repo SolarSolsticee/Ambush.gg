@@ -83,6 +83,14 @@ export function add(counts, bans, info) {
   return true;
 }
 
+/** Only what add() looks at, to be kept until the next time everything is written down. */
+const slim = ({ gameDuration, participants, teams }) => ({
+  gameDuration,
+  participants: participants.filter((p) => ROLES.includes(p.teamPosition)).map(({ championId, teamPosition, win, item0, item1, item2, item3, item4, item5, summoner1Id, summoner2Id, perks }) => ({ championId, teamPosition, win, item0, item1, item2, item3, item4, item5, summoner1Id, summoner2Id, perks })),
+  teams: teams.map((t) => ({ bans: t.bans })),
+});
+
+/** Cloudflare puts this to sleep after ten quiet seconds, so between two turns nothing may live in memory alone. */
 export class Gate {
   constructor(state, env) {
     this.env = env;
@@ -97,7 +105,11 @@ export class Gate {
     this.players = this.load("players") ?? [];
     this.counts = {};
     for (let i = 0; i < SHARDS; i++) Object.assign(this.counts, this.load("counts" + i));
-    this.fresh = [];
+    // The matches since everything was last written down. `meta` knows about them already, the counts do not.
+    const turn = this.load("turn");
+    if (turn) this.meta = turn.meta;
+    this.fresh = turn?.fresh ?? [];
+    for (const { info } of this.fresh) add(this.counts, {}, info);
   }
   load(name) {
     const [row] = this.sql.exec("SELECT body FROM docs WHERE name = ?", name).toArray();
@@ -114,7 +126,7 @@ export class Gate {
     if (path === "/hello") {
       // Does Riot accept the key?
       const r = await this.riot("na1", "/lol/status/v4/platform-data", 60);
-      return say(200, { riot: r.status, patch: this.meta.patch, matches: this.meta.matches + this.fresh.length });
+      return say(200, { riot: r.status, patch: this.meta.patch, matches: this.meta.matches });
     }
     if (path === "/tiers") {
       const [row] = this.sql.exec("SELECT body FROM docs WHERE name = ?", this.meta.matches >= ENOUGH ? "tiers" : "last").toArray();
@@ -179,6 +191,8 @@ export class Gate {
     } catch (e) {
       console.log("counting stumbled:", e?.message);
     }
+    // One row a turn: the free plan allows 100,000 a day, and this comes to about 76,000.
+    this.save("turn", { meta: this.meta, fresh: this.fresh });
     this.remember();
     await this.storage.setAlarm(Date.now() + wait);
   }
@@ -222,14 +236,14 @@ export class Gate {
       if (r.status !== 200 && r.status !== 404) return this.trouble(r);
       m.pending.shift();
       if (r.status === 404 || this.knows(id)) continue;
-      const { info } = JSON.parse(r.body);
+      const { info } = JSON.parse(r.body), kept = slim(info);
       // Newest first, so everything after an old one is older still.
       if (patchOf(info.gameVersion) !== m.patch) {
         m.pending = [];
         continue;
       }
-      if (add(this.counts, m.bans, info)) m.matches++;
-      this.fresh.push(id);
+      if (add(this.counts, m.bans, kept)) m.matches++;
+      this.fresh.push({ id, info: kept });
     }
     if (this.fresh.length >= KEEP_EVERY || m.next >= this.players.length) this.keep();
     return PAUSE;
@@ -241,16 +255,17 @@ export class Gate {
     return r.status === 401 || r.status === 403 ? 600_000 : 120_000;
   }
   knows(id) {
-    return this.fresh.includes(id) || this.sql.exec("SELECT id FROM seen WHERE id = ?", id).toArray().length > 0;
+    return this.fresh.some((f) => f.id === id) || this.sql.exec("SELECT id FROM seen WHERE id = ?", id).toArray().length > 0;
   }
   /** Write everything down together, so that a match is never counted twice or lost. */
   keep() {
-    for (const id of this.fresh) this.sql.exec("INSERT OR IGNORE INTO seen VALUES (?)", id);
+    for (const { id } of this.fresh) this.sql.exec("INSERT OR IGNORE INTO seen VALUES (?)", id);
     this.fresh = [];
     const parts = Array.from({ length: SHARDS }, () => ({}));
     for (const [k, c] of Object.entries(this.counts)) parts[c.champ % SHARDS][k] = c;
     parts.forEach((p, i) => this.save("counts" + i, p));
     this.save("meta", this.meta);
+    this.save("turn", { meta: this.meta, fresh: [] });
     if (this.meta.matches) this.save("tiers", this.list());
   }
   /** What the app gets: everything that is common enough to mean something. */
@@ -260,7 +275,9 @@ export class Gate {
   }
   turnPage(patch) {
     if (this.meta.matches >= ENOUGH) this.save("last", this.list());
-    this.sql.exec("DELETE FROM seen");
+    // Not DELETE: that costs a written row for every match of the old patch.
+    this.sql.exec("DROP TABLE seen");
+    this.sql.exec("CREATE TABLE seen (id TEXT PRIMARY KEY) WITHOUT ROWID");
     this.counts = {};
     this.fresh = [];
     Object.assign(this.meta, { patch, matches: 0, bans: {}, pending: [], next: this.players.length, resume: 0 });
