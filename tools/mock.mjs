@@ -125,6 +125,9 @@ function riot(url, q) {
     bannedChampions: [84, 157, 11, 555, 53, 86, 24, -1, 266, 54].map((championId, i) => ({ championId, teamId: i < 5 ? 100 : 200 })) };
   if (p.includes("/entries/by-puuid/live4")) return [];
   if (p.includes("/entries/by-puuid/")) { const i = Number(p.slice(-1)); return [{ queueType: "RANKED_FLEX_SR", tier: "IRON", rank: "IV", wins: 1, losses: 1 }, { queueType: "RANKED_SOLO_5x5", tier: tiers[i % 5], rank: "III", leaguePoints: 11 * i, wins: 60 + i * 9, losses: 58 }]; }
+  // Everybody in the lower ranks is on the first page of their division.
+  const div = p.match(/\/entries\/RANKED_SOLO_5x5\/(EMERALD|DIAMOND)\/(I|II|III|IV)$/);
+  if (div) { const at = 100 + ["EMERALD I", "EMERALD II", "EMERALD III", "EMERALD IV", "DIAMOND III", "DIAMOND IV", "DIAMOND I", "DIAMOND II"].indexOf(div[1] + " " + div[2]) * 20; return url.searchParams.get("page") === "1" ? Array.from({ length: 20 }, (_, i) => ({ puuid: "r" + (at + i) })) : []; }
   if (p.startsWith("/lol/league/v4/")) return { entries: p.includes("challenger") ? Array.from({ length: 40 }, (_, i) => ({ puuid: "r" + i })) : [] };
   let m = p.match(/by-puuid\/r(\d+)\/ids$/);
   if (m) return [...Array.from({ length: 20 }, (_, i) => `NA1_${m[1] * 20 + i}`), "NA1_OLD", "NA1_OLDER"];

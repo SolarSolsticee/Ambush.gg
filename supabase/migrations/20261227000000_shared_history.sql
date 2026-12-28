@@ -26,14 +26,16 @@ create table public.matches (
 );
 create index matches_newest on public.matches (puuid, played_at desc);
 
--- A copy of the relay's tier list for every patch, renewed a few times a day.
+-- A copy of the relay's tier lists for every patch, renewed a few times a day.
 create table public.tier_lists (
   patch text not null,
   region text not null,
+  -- The lowest rank in it: "diamond4" is Diamond 4 and everything above.
+  rank text not null check (rank in ('emerald', 'diamond4', 'diamond2', 'master')),
   matches integer not null,
   data jsonb not null,
   updated_at timestamptz not null default now(),
-  primary key (patch, region)
+  primary key (patch, region, rank)
 );
 
 alter table public.players enable row level security;

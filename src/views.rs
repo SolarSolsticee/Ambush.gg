@@ -474,7 +474,7 @@ impl State {
         if n == 0 {
             420.0
         } else {
-            110.0 + n as f32 * (TIER + 4.0) + 24.0
+            154.0 + n as f32 * (TIER + 4.0) + 24.0
         }
     }
     pub fn paint_tiers(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
@@ -488,6 +488,7 @@ impl State {
         let t = &self.tiers;
         let doing = match self.tier_state {
             NoKey => "Not connected",
+            Shared if self.other_ranks() => "Loading\u{2026}",
             Shared => "Shared by your group",
             BadInvite => "Invite not accepted",
             Off => "Paused",
@@ -500,12 +501,14 @@ impl State {
         };
         top.cut_left(450.0);
         q.text(doing, rect(top.x, top.y + 2.0, top.w, 34.0), style(12.0, 500, if matches!(self.tier_state, BadKey | BadInvite) { p.bad } else { p.dim }).right());
+        self.ranks(q, r.cut_top(44.0), p, hits);
         let rows = t.list(self.role);
         if rows.is_empty() {
             let (a, b) = match self.tier_state {
                 NoKey => ("Connect to see the tier list", "Copy the invite link of your group, or a Riot key of your own, then:"),
                 BadInvite => ("This invite no longer works", "Ask whoever runs your group for the new link, copy it, then:"),
-                Shared => ("Nothing here yet", "The relay has just started counting. Give it about an hour."),
+                Shared if self.other_ranks() => ("One moment\u{2026}", ""),
+                Shared => ("Nothing here yet", "The relay has not counted enough of these ranks. Give it an hour or two."),
                 BadKey => ("Riot doesn\u{2019}t know this key", "It ended or was replaced. Sign in at developer.riotgames.com, press Regenerate, copy it, then:"),
                 Checking => ("Checking the key\u{2026}", ""),
                 Waiting => ("Riot isn\u{2019}t answering", "It may be busy. Ambush.GG tries again within two minutes."),
@@ -521,7 +524,7 @@ impl State {
             }
             return;
         }
-        q.text(&format!("Patch {}  \u{00B7}  {}  \u{00B7}  Master+ Solo queue  \u{00B7}  {} matches counted", t.patch, t.region, t.matches), r.cut_top(28.0), style(12.0, 400, p.faint));
+        q.text(&format!("Patch {}  \u{00B7}  {}  \u{00B7}  {} Solo queue  \u{00B7}  {} matches counted", t.patch, t.region, t.ranks(), t.matches), r.cut_top(28.0), style(12.0, 400, p.faint));
         let cols = |r: Rect| {
             let mut c = rect(r.x + 14.0, r.y, r.w - 28.0, r.h);
             let tier = c.cut_left(44.0);
@@ -542,6 +545,18 @@ impl State {
             if q.sees(a) {
                 self.tier_row(q, a, &cols(a), &row, p, pics);
             }
+        }
+    }
+    /// The list on screen is not of the ranks that were asked for yet.
+    fn other_ranks(&self) -> bool {
+        self.has_invite && self.tiers.rank != tiers::RANKS[self.cfg.rank.min(3) as usize].0
+    }
+    /// Whose games the numbers are from. Without a relay there is only one kind.
+    pub fn ranks(&self, q: &mut Painter, r: Rect, p: &Palette, hits: &mut Vec<Hit>) {
+        if self.has_invite {
+            segments(q, rect(r.x, r.y + 2.0, 440.0, 34.0), &tiers::RANKS.map(|r| r.1), self.cfg.rank as usize, p, hits, |i| Act::Rank(i as u8));
+        } else {
+            q.text("Master+ only. With a group invite there are more ranks to choose from.", r, style(12.0, 400, p.faint));
         }
     }
     fn tier_row(&self, q: &mut Painter, a: Rect, c: &[Rect], row: &Row, p: &Palette, pics: &mut Pics) {

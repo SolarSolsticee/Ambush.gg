@@ -89,7 +89,7 @@ pub fn game_window() -> Option<HWND> {
 }
 
 impl Work {
-    pub fn start(hwnd: HWND, collect: bool, share: bool) -> Work {
+    pub fn start(hwnd: HWND, collect: bool, share: bool, rank: u8) -> Work {
         let (tx, news) = channel();
         let post = Post { tx, to: Arc::new(AtomicIsize::new(hwnd.0 as isize)) };
         let names: Arc<RwLock<Arc<Names>>> = Arc::new(RwLock::new(Arc::new(data::kept_names().unwrap_or_default())));
@@ -112,7 +112,7 @@ impl Work {
             std::thread::sleep(Duration::from_secs(if got.is_ok() { 6 * 3600 } else { 60 }));
         });
 
-        let orders = Arc::new(Orders { key: std::sync::Mutex::new(tiers::load_key()), relay: std::sync::Mutex::new(tiers::load_relay()), on: std::sync::Mutex::new(collect), share: AtomicBool::new(share), pasted: AtomicU32::new(0) });
+        let orders = Arc::new(Orders { key: std::sync::Mutex::new(tiers::load_key()), relay: std::sync::Mutex::new(tiers::load_relay()), on: std::sync::Mutex::new(collect), share: AtomicBool::new(share), rank: std::sync::atomic::AtomicUsize::new(rank as usize), pasted: AtomicU32::new(0) });
         let (lookups, rx) = channel::<(u64, String)>();
         let (p, o) = (post.clone(), orders.clone());
         std::thread::spawn(move || {
@@ -229,6 +229,9 @@ impl Work {
     }
     pub fn friends(&self) {
         let _ = self.asks.send(Ask::Friends);
+    }
+    pub fn rank(&self, rank: u8) {
+        self.orders.rank.store(rank as usize, Ordering::Relaxed);
     }
     pub fn share(&self, on: bool) {
         self.orders.share.store(on, Ordering::Relaxed);

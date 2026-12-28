@@ -5,13 +5,15 @@ use crate::http::Fail;
 use crate::riot::{servers, Access, Relay, Server, BACKGROUND};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::*;
 
 pub const ROLES: [&str; 5] = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
+/// What the relay calls the groups of ranks, and what people do. Each is that rank and everything above.
+pub const RANKS: [(&str, &str); 4] = [("emerald", "Emerald+"), ("diamond4", "Diamond 4+"), ("diamond2", "Diamond 2+"), ("master", "Master+")];
 /// Below this many games a win rate says nothing.
 const FEW: u32 = 20;
 
@@ -56,6 +58,9 @@ pub struct Tiers {
     pub patch: String,
     pub region: String,
     pub matches: u32,
+    /// One of `RANKS`. Empty for what this app counted itself, which is always Master and up.
+    #[serde(default)]
+    pub rank: String,
     counts: Vec<Count>,
     bans: HashMap<i32, u32>,
     seen: HashSet<String>,
@@ -152,7 +157,7 @@ impl Tiers {
     }
     /// Without the list of matches, which only the counting needs.
     fn shown(&self) -> Arc<Tiers> {
-        Arc::new(Tiers { patch: self.patch.clone(), region: self.region.clone(), matches: self.matches, counts: self.counts.iter().filter(|c| c.games >= 5).map(|c| Count { champ: c.champ, role: c.role, games: c.games, wins: c.wins, items: top(&c.items, 24), runes: top(&c.runes, 4), shards: top(&c.shards, 1), spells: top(&c.spells, 3), foes: top(&c.foes, 30) }).collect(), bans: self.bans.clone(), seen: HashSet::new() })
+        Arc::new(Tiers { patch: self.patch.clone(), region: self.region.clone(), matches: self.matches, rank: self.rank.clone(), counts: self.counts.iter().filter(|c| c.games >= 5).map(|c| Count { champ: c.champ, role: c.role, games: c.games, wins: c.wins, items: top(&c.items, 24), runes: top(&c.runes, 4), shards: top(&c.shards, 1), spells: top(&c.spells, 3), foes: top(&c.foes, 30) }).collect(), bans: self.bans.clone(), seen: HashSet::new() })
     }
     fn save(&self) {
         let _ = std::fs::write(Self::file(), serde_json::to_vec(self).unwrap_or_default());
@@ -203,6 +208,10 @@ impl Tiers {
         for b in bans {
             *self.bans.entry(b).or_default() += 1;
         }
+    }
+    /// "Emerald+"
+    pub fn ranks(&self) -> &'static str {
+        RANKS.iter().find(|r| r.0 == self.rank).unwrap_or(&RANKS[3]).1
     }
     pub fn count(&self, champ: i32, role: u8) -> Option<&Count> {
         self.counts.iter().find(|c| c.champ == champ && c.role == role)
@@ -309,6 +318,8 @@ pub struct Orders {
     pub key: Mutex<Option<String>>,
     pub relay: Mutex<Option<Relay>>,
     pub on: Mutex<bool>,
+    /// Which of `RANKS` to show.
+    pub rank: AtomicUsize,
     /// Pool match histories with the group.
     pub share: std::sync::atomic::AtomicBool,
     /// Goes up with every paste, so that the same key gets another chance.
@@ -350,25 +361,38 @@ pub fn gather(orders: Arc<Orders>, names: Arc<RwLock<Arc<Names>>>, tell: impl Fn
         let relay = orders.relay.lock().unwrap().clone();
         if let Some(r) = relay {
             // The relay counts for the group.
-            let still = || orders.pasted.load(Ordering::Relaxed) == paste;
-            let secs = match r.host().and_then(|h| h.json::<Tiers>("/tiers")) {
+            let rank = orders.rank.load(Ordering::Relaxed);
+            let still = || orders.pasted.load(Ordering::Relaxed) == paste && orders.rank.load(Ordering::Relaxed) == rank;
+            let name = RANKS[rank.min(3)].0;
+            let got = r.host().and_then(|h| h.json::<Tiers>(&format!("/tiers?rank={name}")));
+            if !still() {
+                continue;
+            }
+            let secs = match got {
                 Ok(got) => {
                     tell(Some(Arc::new(got)), State::Shared);
                     last = Some(State::Shared);
                     600
                 }
+                Err(Fail::Status(404)) => {
+                    // Not enough of these yet. Another group's list must not stay up in their name.
+                    tell(Some(Arc::new(Tiers { rank: name.into(), ..Default::default() })), State::Shared);
+                    last = Some(State::Shared);
+                    60
+                }
                 Err(e) => {
                     say!(match e {
                         Fail::Status(401) => State::BadInvite,
-                        Fail::Status(404) => State::Shared,
                         _ => State::Waiting,
                     });
                     60
                 }
             };
             for _ in 0..secs {
-                if still() {
-                    nap(1);
+                for _ in 0..5 {
+                    if still() {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
                 }
             }
             continue;
@@ -398,7 +422,7 @@ pub fn gather(orders: Arc<Orders>, names: Arc<RwLock<Arc<Names>>>, tell: impl Fn
             nap(10);
             continue;
         };
-        if t.patch != now || t.region != place {
+        if t.patch != now || t.region != place || !t.rank.is_empty() {
             t = Tiers { patch: now.clone(), region: place.clone(), ..Default::default() };
             tell(Some(t.shown()), State::Checking);
         }
@@ -491,6 +515,12 @@ mod tests {
         assert_eq!((l[0].win, l[0].pick, l[0].ban), (0.75, 1.0, 0.25));
         assert_eq!((t.bans[&9], t.matches), (200, 200));
         assert!(t.list(1).is_empty() && t.list(5).len() == 2);
+    }
+    #[test]
+    fn a_list_says_which_ranks_it_is_of() {
+        let read = |s: &str| serde_json::from_str::<Tiers>(s).unwrap().ranks();
+        assert_eq!(read(r#"{"patch":"16.24","region":"NA","rank":"diamond4","matches":0,"seen":[],"bans":{"157":2},"counts":[]}"#), "Diamond 4+");
+        assert_eq!(read(r#"{"patch":"16.24","region":"NA","matches":0,"seen":[],"bans":{},"counts":[]}"#), "Master+");
     }
     #[test]
     fn few_games_prove_little() {

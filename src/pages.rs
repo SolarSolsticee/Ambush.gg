@@ -46,6 +46,8 @@ pub enum Act {
     Tab(bool),
     Kind(Kind),
     Role(u8),
+    /// Which ranks to show numbers of.
+    Rank(u8),
     PasteKey,
     DropKey,
     DropInvite,

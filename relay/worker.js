@@ -19,9 +19,19 @@ const ROUTES = [
 /** Riot allows 100 in two minutes for each server. Counting leaves room for people who click. */
 const SPAN = 121_000, COUNTING = 75, ASKED = 95;
 /** Cloudflare's free plan likes short turns, and limits what is written in a day: this makes about 25,000 matches. */
-const TURN = 3, PAUSE = 10_000, KEEP_EVERY = 60;
+const TURN = 3, PAUSE = 10_000, KEEP_EVERY = 150;
 const ROLES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
-const SHARDS = 16;
+const SHARDS = 8;
+/**
+ * Groups of ranks, from the lowest up. A match belongs to the group of the player it was found through; the others in it
+ * are about as good. What the app shows is always a group together with everything above it ("Emerald+").
+ */
+const RANKS = ["emerald", "diamond4", "diamond2", "master"];
+const SEEDS = [["EMERALD", ["I", "II", "III", "IV"]], ["DIAMOND", ["III", "IV"]], ["DIAMOND", ["I", "II"]]];
+/** How the counting is shared out. */
+const WEIGHT = [4, 2, 2, 2];
+/** Of a page of players only some, so that no division takes all day. */
+const SAMPLE = 40;
 /** Until a new patch has this many matches, the list of the last one is shown. */
 const ENOUGH = 300;
 const COPY = 6 * 3_600_000;
@@ -43,7 +53,7 @@ const gate = (env) => env.GATE.get(env.GATE.idFromName("gate"));
 async function database(env, path, body, more = {}) {
   const base = env.SUPABASE_URL?.trim().replace(/\/+$/, ""), key = env.SUPABASE_KEY?.trim();
   if (!base || !key) return null;
-  return fetch(base + "/rest/v1/" + path, { method: "POST", headers: { apikey: key, "content-type": "application/json", ...more }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+  return fetch(base + "/rest/v1/" + path, { method: "POST", headers: { apikey: key, "content-type": "application/json", ...more }, body: typeof body === "string" ? body : JSON.stringify(body), signal: AbortSignal.timeout(8000) });
 }
 const words = (s, most) => typeof s === "string" && s.trim().length > 0 && s.length <= most;
 /** Takes the matches one app has seen of a player, and answers with those that anybody has seen. */
@@ -91,10 +101,11 @@ const note = (map, key, win) => {
 const top = (map, n) => Object.fromEntries(Object.entries(map).sort((a, b) => b[1][0] - a[1][0]).slice(0, n));
 
 /** Add one match to the counts. The app does exactly the same in src/tiers.rs. */
-export function add(counts, bans, info) {
+export function add(counts, bans, info, mine = () => true) {
   if (info.gameDuration < 300) return false;
   const seats = info.participants.filter((p) => ROLES.includes(p.teamPosition));
   for (const p of seats) {
+    if (!mine(p.championId)) continue;
     const role = ROLES.indexOf(p.teamPosition);
     const c = (counts[`${p.championId}-${role}`] ??= { champ: p.championId, role, games: 0, wins: 0, items: {}, runes: {}, shards: {}, spells: {}, foes: {} });
     c.games++;
@@ -124,7 +135,31 @@ const slim = ({ gameDuration, participants, teams }) => ({
   teams: teams.map((t) => ({ bans: t.bans })),
 });
 
-/** Cloudflare puts this to sleep after ten quiet seconds, so between two turns nothing may live in memory alone. */
+const none = () => RANKS.map(() => ({ matches: 0, bans: {} }));
+const sum = (into, from) => {
+  for (const [k, [n, w]] of Object.entries(from)) {
+    const c = (into[k] ??= [0, 0]);
+    c[0] += n;
+    c[1] += w;
+  }
+};
+/** A group and everything above it. */
+const above = (totals, rank) => {
+  const all = { matches: 0, bans: {} };
+  for (const t of totals.slice(rank)) {
+    all.matches += t.matches;
+    for (const [c, n] of Object.entries(t.bans)) all.bans[c] = (all.bans[c] ?? 0) + n;
+  }
+  return all;
+};
+
+/**
+ * Cloudflare puts this to sleep after ten quiet seconds, so between two turns nothing may live in memory alone.
+ *
+ * What is kept in `docs`: "turn" is everything small, with the newest matches. Now and then those become the "batch", which is
+ * worked into the counts one shard a turn ("c<rank>-<shard>"), and new lists are written next to the ones being shown
+ * ("list<slot>-<rank>-<shard>"). When all shards are done the new lists are shown.
+ */
 export class Gate {
   constructor(state, env) {
     this.env = env;
@@ -134,16 +169,24 @@ export class Gate {
     this.asked = new Map();
     this.sql.exec("CREATE TABLE IF NOT EXISTS docs (name TEXT PRIMARY KEY, body TEXT) WITHOUT ROWID");
     this.sql.exec("CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY) WITHOUT ROWID");
-    this.spent = this.load("spent") ?? {};
-    this.meta = this.load("meta") ?? { patch: "", matches: 0, next: 0, pending: [], resume: 0, checked: 0, bans: {}, riot: 0 };
-    this.players = this.load("players") ?? [];
-    this.counts = {};
-    for (let i = 0; i < SHARDS; i++) Object.assign(this.counts, this.load("counts" + i));
-    // The matches since everything was last written down. `meta` knows about them already, the counts do not.
     const turn = this.load("turn");
-    if (turn) this.meta = turn.meta;
+    this.spent = turn?.spent ?? {};
     this.fresh = turn?.fresh ?? [];
-    for (const { info } of this.fresh) add(this.counts, {}, info);
+    this.meta = turn?.meta ?? { patch: "" };
+    if (!this.meta.queues) this.begin();
+    this.players = RANKS.map((_, i) => this.load("players" + i) ?? []);
+  }
+  /** The first start, or the first one since ranks are told apart: before, everything was Master and up. */
+  begin() {
+    const { patch, matches = 0, bans = {} } = this.meta;
+    this.meta = { patch, checked: 0, riot: 0, pending: [], rank: 0, totals: none(), queues: RANKS.map(() => ({ next: 0, page: 0, resume: 0 })), fold: null, shown: null, last: null, copied: [] };
+    this.meta.totals[3] = { matches, bans };
+    this.fresh = this.fresh.map((f) => ({ ...f, rank: 3 }));
+    const parts = Array.from({ length: SHARDS }, () => ({}));
+    for (let i = 0; i < 16; i++) for (const [k, c] of Object.entries(this.load("counts" + i) ?? {})) parts[c.champ % SHARDS][k] = c;
+    if (matches) parts.forEach((p, i) => this.save(`c3-${i}`, p));
+    for (const n of ["meta", "players", "tiers", "last", "spent", ...Array.from({ length: 16 }, (_, i) => "counts" + i)]) this.sql.exec("DELETE FROM docs WHERE name = ?", n);
+    this.jot();
   }
   load(name) {
     const [row] = this.sql.exec("SELECT body FROM docs WHERE name = ?", name).toArray();
@@ -153,19 +196,25 @@ export class Gate {
     this.sql.exec("INSERT OR REPLACE INTO docs VALUES (?, ?)", name, typeof body === "string" ? body : JSON.stringify(body));
   }
 
+  /** Everything small. One row a turn: the free plan allows 100,000 a day, and all together comes to about 70,000. */
+  jot() {
+    this.save("turn", { meta: this.meta, fresh: this.fresh, spent: this.spent });
+  }
+
   async fetch(request) {
     if ((await this.storage.getAlarm()) === null) await this.storage.setAlarm(Date.now() + 1000);
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url), path = url.pathname;
     if (path === "/wake") return say(200);
     if (path === "/hello") {
       // Does Riot accept the key?
       const r = await this.riot("na1", "/lol/status/v4/platform-data", 60);
-      return say(200, { riot: r.status, patch: this.meta.patch, matches: this.meta.matches });
+      const ranks = this.meta.totals.map((t) => t.matches);
+      return say(200, { riot: r.status, patch: this.meta.patch, matches: ranks.reduce((a, b) => a + b), ranks });
     }
     if (path === "/tiers") {
-      const [row] = this.sql.exec("SELECT body FROM docs WHERE name = ?", this.meta.matches >= ENOUGH ? "tiers" : "last").toArray();
-      const [now] = row ? [row] : this.sql.exec("SELECT body FROM docs WHERE name = 'tiers'").toArray();
-      return now ? say(200, now.body) : say(404);
+      const rank = RANKS.indexOf(url.searchParams.get("rank") ?? "master");
+      const list = rank < 0 ? null : this.list(rank);
+      return list ? say(200, list) : say(404);
     }
     const m = path.match(/^\/riot\/([a-z0-9]+)(\/.*)$/);
     const route = m && ROUTES.find(([p, servers]) => p.test(m[2]) && servers.test(m[1]));
@@ -210,7 +259,7 @@ export class Gate {
   /** How often Riot was asked. The free plan has a daily limit for writing; reaching it must not stop anybody. */
   remember() {
     try {
-      this.save("spent", this.spent);
+      this.jot();
     } catch (e) {
       console.log("not written down:", e?.message);
     }
@@ -226,8 +275,6 @@ export class Gate {
       console.log("counting stumbled:", e?.message);
     }
     await this.copy();
-    // One row a turn: the free plan allows 100,000 a day, and this comes to about 76,000.
-    this.save("turn", { meta: this.meta, fresh: this.fresh });
     this.remember();
     await this.storage.setAlarm(Date.now() + wait);
   }
@@ -242,27 +289,23 @@ export class Gate {
       m.checked = now;
       if (patch !== m.patch) this.turnPage(patch);
     }
-    if (m.next >= this.players.length && !m.pending.length) {
-      if (now < m.resume) return Math.min(m.resume - now, 300_000);
-      const all = [];
-      for (const l of ["challenger", "grandmaster"]) {
-        const r = await this.ask(near, `/lol/league/v4/${l}leagues/by-queue/RANKED_SOLO_5x5`, ASKED);
-        m.riot = r.status;
-        if (r.status !== 200) return this.trouble(r);
-        for (const e of JSON.parse(r.body).entries ?? []) if (e.puuid) all.push(e.puuid);
-      }
-      this.players = all;
-      [m.next, m.resume] = [0, now + 900_000];
-      this.save("players", all);
-      this.keep();
-      return PAUSE;
-    }
+    if (m.fold) this.fold();
+    else if (this.fresh.length >= KEEP_EVERY) this.freeze();
     for (let i = 0; i < TURN; i++) {
       if (!m.pending.length) {
-        if (m.next >= this.players.length) break;
-        const r = await this.ask(far, `/lol/match/v5/matches/by-puuid/${encodeURIComponent(this.players[m.next])}/ids?queue=420&start=0&count=20`, COUNTING);
+        const rank = this.due(now);
+        // Everybody was asked; their next games take a while.
+        if (rank < 0) return m.fold ? PAUSE : 60_000;
+        const q = m.queues[rank], who = this.players[rank][q.next];
+        if (!who) {
+          const r = await this.refill(rank, near, now);
+          if (r) return this.trouble(r);
+          continue;
+        }
+        const r = await this.ask(far, `/lol/match/v5/matches/by-puuid/${encodeURIComponent(who)}/ids?queue=420&start=0&count=${rank === 3 ? 20 : 10}`, COUNTING);
         if (r.status !== 200 && r.status !== 404) return this.trouble(r);
-        m.next++;
+        q.next++;
+        m.rank = rank;
         m.pending = r.status === 200 ? JSON.parse(r.body).filter((id) => /^\w{3,24}$/.test(id) && !this.knows(id)) : [];
         continue;
       }
@@ -277,25 +320,50 @@ export class Gate {
         m.pending = [];
         continue;
       }
-      if (add(this.counts, m.bans, kept)) m.matches++;
-      this.fresh.push({ id, info: kept });
+      const total = m.totals[m.rank];
+      if (add({}, total.bans, kept)) total.matches++;
+      this.fresh.push({ id, rank: m.rank, info: kept });
     }
-    if (this.fresh.length >= KEEP_EVERY || m.next >= this.players.length) this.keep();
     return PAUSE;
   }
-  /** Keep a copy of the list in the database, four times a day. */
-  async copy() {
-    const m = this.meta, now = Date.now();
-    if (!m.matches || now - (m.copied ?? 0) < COPY) return;
-    try {
-      const { patch, region, matches, ...data } = this.list();
-      const r = await database(this.env, "tier_lists?on_conflict=patch,region", { patch, region, matches, data, updated_at: new Date(now).toISOString() }, { prefer: "resolution=merge-duplicates,return=minimal" });
-      if (r && !r.ok) console.log("no copy of the list:", r.status);
-      m.copied = !r || r.ok ? now : now - COPY + 3_600_000;
-    } catch (e) {
-      console.log("no copy of the list:", e?.message);
-      m.copied = now - COPY + 3_600_000;
+  /** The group that is furthest behind its share, or -1. */
+  due(now) {
+    let best = -1;
+    this.meta.queues.forEach((q, i) => {
+      if (q.next >= this.players[i].length && now < q.resume) return;
+      const behind = (n) => this.meta.totals[n].matches / WEIGHT[n];
+      if (best < 0 || behind(i) < behind(best)) best = i;
+    });
+    return best;
+  }
+  /** New players for a group. Returns the answer if there was trouble. */
+  async refill(rank, near, now) {
+    const q = this.meta.queues[rank], all = [];
+    if (rank === 3) {
+      for (const l of ["challenger", "grandmaster", "master"]) {
+        const r = await this.ask(near, `/lol/league/v4/${l}leagues/by-queue/RANKED_SOLO_5x5`, ASKED);
+        this.meta.riot = r.status;
+        if (r.status !== 200) return r;
+        for (const e of JSON.parse(r.body).entries ?? []) if (e.puuid) all.push(e.puuid);
+      }
+      q.resume = now + 900_000;
+    } else {
+      // One division after the other, then their next pages.
+      const [tier, divisions] = SEEDS[rank];
+      const r = await this.ask(near, `/lol/league/v4/entries/RANKED_SOLO_5x5/${tier}/${divisions[q.page % divisions.length]}?page=${1 + Math.floor(q.page / divisions.length)}`, COUNTING);
+      this.meta.riot = r.status;
+      if (r.status !== 200) return r;
+      const page = JSON.parse(r.body).filter((e) => e.puuid && !e.inactive).map((e) => e.puuid);
+      for (let i = 0; i < SAMPLE && page.length; i++) all.push(...page.splice(Math.floor(Math.random() * page.length), 1));
+      // After the last page it starts over, when people have played again.
+      if (all.length) q.page++;
+      else [q.page, q.resume] = [0, now + 900_000];
     }
+    this.players[rank] = all;
+    q.next = 0;
+    this.save("players" + rank, all);
+    // The place in the list goes with the list.
+    this.jot();
   }
   trouble(r) {
     if (r.ours) return PAUSE;
@@ -306,30 +374,78 @@ export class Gate {
   knows(id) {
     return this.fresh.some((f) => f.id === id) || this.sql.exec("SELECT id FROM seen WHERE id = ?", id).toArray().length > 0;
   }
-  /** Write everything down together, so that a match is never counted twice or lost. */
-  keep() {
+  /** The newest matches become the batch. No waiting in here, so that it is written down as a whole or not at all. */
+  freeze() {
+    const m = this.meta;
     for (const { id } of this.fresh) this.sql.exec("INSERT OR IGNORE INTO seen VALUES (?)", id);
+    this.save("batch", this.fresh.map(({ rank, info }) => ({ rank, info })));
     this.fresh = [];
-    const parts = Array.from({ length: SHARDS }, () => ({}));
-    for (const [k, c] of Object.entries(this.counts)) parts[c.champ % SHARDS][k] = c;
-    parts.forEach((p, i) => this.save("counts" + i, p));
-    this.save("meta", this.meta);
-    this.save("turn", { meta: this.meta, fresh: [] });
-    if (this.meta.matches) this.save("tiers", this.list());
+    m.fold = { shard: 0, slot: [0, 1, 2].find((s) => s !== m.shown?.slot && s !== m.last?.slot), totals: structuredClone(m.totals) };
+    this.jot();
   }
-  /** What the app gets: everything that is common enough to mean something. */
-  list() {
-    const counts = Object.values(this.counts).filter((c) => c.games >= 5).map((c) => ({ ...c, items: top(c.items, 24), runes: top(c.runes, 4), shards: top(c.shards, 1), spells: top(c.spells, 3), foes: top(c.foes, 30) }));
-    return { patch: this.meta.patch, region: this.env.REGION ?? "NA", matches: this.meta.matches, counts, bans: this.meta.bans, seen: [] };
+  /** Work the batch into one shard. No waiting in here either. */
+  fold() {
+    const m = this.meta, f = m.fold, batch = this.load("batch"), all = {};
+    for (let rank = 3; rank >= 0; rank--) {
+      const name = `c${rank}-${f.shard}`, counts = this.load(name) ?? {}, mine = batch.filter((b) => b.rank === rank);
+      for (const { info } of mine) add(counts, {}, info, (champ) => champ % SHARDS === f.shard);
+      if (mine.length) this.save(name, counts);
+      for (const [k, c] of Object.entries(counts)) {
+        const a = (all[k] ??= { champ: c.champ, role: c.role, games: 0, wins: 0, items: {}, runes: {}, shards: {}, spells: {}, foes: {} });
+        a.games += c.games;
+        a.wins += c.wins;
+        for (const part of ["items", "runes", "shards", "spells", "foes"]) sum(a[part], c[part]);
+      }
+      // What the app gets: everything that is common enough to mean something. Without the brackets, ready to be joined.
+      const list = Object.values(all).filter((c) => c.games >= 5).map((c) => ({ ...c, items: top(c.items, 24), runes: top(c.runes, 4), shards: top(c.shards, 1), spells: top(c.spells, 3), foes: top(c.foes, 30) }));
+      this.save(`list${f.slot}-${rank}-${f.shard}`, JSON.stringify(list).slice(1, -1));
+    }
+    if (++f.shard === SHARDS) {
+      m.shown = { patch: m.patch, slot: f.slot, totals: f.totals };
+      m.fold = null;
+    }
+    this.jot();
+  }
+  /** The finished list, as text; null if there is none yet. */
+  list(rank, now = this.meta.shown) {
+    const { last } = this.meta, few = (s) => !s || above(s.totals, rank).matches < ENOUGH;
+    const s = few(now) && !few(last) ? last : now;
+    if (!s) return null;
+    const { matches, bans } = above(s.totals, rank);
+    return `{"patch":"${s.patch}","region":"${this.env.REGION ?? "NA"}","rank":"${RANKS[rank]}","matches":${matches},"seen":[],"bans":${JSON.stringify(bans)},"counts":[${this.parts(s, rank)}]}`;
+  }
+  parts(s, rank) {
+    const name = (i) => `list${s.slot}-${rank}-${i}`;
+    return Array.from({ length: SHARDS }, (_, i) => this.sql.exec("SELECT body FROM docs WHERE name = ?", name(i)).toArray()[0]?.body).filter(Boolean).join(",");
+  }
+  /** Keep a copy of each list in the database, four times a day; one list a turn. */
+  async copy() {
+    const m = this.meta, now = Date.now(), rank = RANKS.findIndex((_, i) => now - (m.copied[i] ?? 0) >= COPY);
+    if (!m.shown || rank < 0) return;
+    m.copied[rank] = now;
+    try {
+      const { matches, bans } = above(m.shown.totals, rank);
+      const body = `{"patch":"${m.shown.patch}","region":"${this.env.REGION ?? "NA"}","rank":"${RANKS[rank]}","matches":${matches},"updated_at":"${new Date(now).toISOString()}","data":{"bans":${JSON.stringify(bans)},"counts":[${this.parts(m.shown, rank)}]}}`;
+      const r = await database(this.env, "tier_lists?on_conflict=patch,region,rank", body, { prefer: "resolution=merge-duplicates,return=minimal" });
+      if (!r || r.ok) return;
+      console.log("no copy of the list:", r.status);
+    } catch (e) {
+      console.log("no copy of the list:", e?.message);
+    }
+    // Again in an hour.
+    m.copied[rank] = now - COPY + 3_600_000;
   }
   turnPage(patch) {
-    if (this.meta.matches >= ENOUGH) this.save("last", this.list());
+    const m = this.meta;
+    if (m.shown && above(m.shown.totals, 0).matches >= ENOUGH) m.last = m.shown;
     // Not DELETE: that costs a written row for every match of the old patch.
     this.sql.exec("DROP TABLE seen");
     this.sql.exec("CREATE TABLE seen (id TEXT PRIMARY KEY) WITHOUT ROWID");
-    this.counts = {};
+    for (let r = 0; r < RANKS.length; r++) for (let i = 0; i < SHARDS; i++) this.sql.exec("DELETE FROM docs WHERE name = ?", `c${r}-${i}`);
     this.fresh = [];
-    Object.assign(this.meta, { patch, matches: 0, bans: {}, pending: [], next: this.players.length, resume: 0 });
-    this.keep();
+    this.players = RANKS.map(() => []);
+    Object.assign(m, { patch, pending: [], totals: none(), queues: RANKS.map(() => ({ next: 0, page: 0, resume: 0 })), fold: null, shown: null, copied: [] });
+    for (let i = 0; i < RANKS.length; i++) this.save("players" + i, []);
+    this.jot();
   }
 }

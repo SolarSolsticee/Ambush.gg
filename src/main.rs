@@ -292,7 +292,7 @@ impl App {
             let overlay = Overlay::new(&gfx, over, desk.CreateDesktopWindowTarget(over, true)?)?;
             let cfg = Config::load();
             let motion = look::motion(cfg.calm, cfg.speed);
-            let work = Work::start(hwnd, cfg.collect, cfg.share);
+            let work = Work::start(hwnd, cfg.collect, cfg.share, cfg.rank);
             let field = Field { focus: true, ..Default::default() };
             Ok(App {
                 hwnd,
@@ -787,6 +787,10 @@ impl App {
                 self.change(|s| s.role = r);
                 self.scroll_to(0.0, true);
             }
+            Act::Rank(r) => {
+                self.set(|c| c.rank = r);
+                self.work.rank(r);
+            }
             Act::StartMenu => {
                 self.set(|c| c.start_menu = !c.start_menu);
                 shortcut::keep(self.st.cfg.start_menu);
@@ -1081,7 +1085,7 @@ impl App {
                         self.st.tiers = t;
                     }
                     self.st.tier_state = s;
-                    page |= self.st.page == Page::Tiers;
+                    page |= self.st.page == Page::Tiers || self.st.page == Page::Live && self.st.picking.is_some();
                 }
                 News::Pic(p, size, px) => {
                     self.pics.put(p, size, px);

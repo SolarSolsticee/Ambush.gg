@@ -1105,10 +1105,12 @@ pub struct Config {
     pub start_menu: bool,
     /// Pool match histories with the group.
     pub share: bool,
+    /// Which ranks the tier list and the builds are from, see `tiers::RANKS`.
+    pub rank: u8,
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { overlay: true, lanes_on_tab: true, cs: true, size: 1, at: (0.5, 0.012), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true, share: true }
+        Config { overlay: true, lanes_on_tab: true, cs: true, size: 1, at: (0.5, 0.012), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true, share: true, rank: 0 }
     }
 }
 impl Config {

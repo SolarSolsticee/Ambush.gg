@@ -361,7 +361,7 @@ impl State {
 
     pub fn build_height(&self, champ: i32, role: u8) -> f32 {
         let c = self.tiers.count(champ, role);
-        52.0 + 96.0 + 12.0 + if c.is_some_and(|c| !c.runes.is_empty() || !c.items.is_empty()) { 372.0 + 12.0 + 26.0 + 5.0 * 38.0 + 36.0 + 40.0 } else { 260.0 }
+        52.0 + 44.0 + 96.0 + 12.0 + if c.is_some_and(|c| !c.runes.is_empty() || !c.items.is_empty()) { 372.0 + 12.0 + 26.0 + 5.0 * 38.0 + 36.0 + 40.0 } else { 260.0 }
     }
     pub fn paint_build(&self, q: &mut Painter, mut r: Rect, champ: i32, role: u8, picking: bool, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
         let t = &self.tiers;
@@ -378,6 +378,7 @@ impl State {
             let names: Vec<&str> = roles.iter().map(|r| ROLE_NAMES[*r as usize]).collect();
             segments(q, rect(head.right() - w, head.y + 4.0, w, 34.0), &names, roles.iter().position(|r| *r == role).unwrap_or(9), p, hits, |i| Act::Champ(champ, roles[i]));
         }
+        self.ranks(q, r.cut_top(44.0), p, hits);
         let (key, name) = self.champ(champ);
         let mut c = r.cut_top(96.0);
         r.cut_top(12.0);
@@ -421,7 +422,7 @@ impl State {
         self.items(q, two, k, p, pics);
         self.foes(q, r.cut_top(26.0 + 5.0 * 38.0 + 36.0), k, role, p, pics, hits);
         let few = if k.games < 100 { "Few games so far, so take the win rates with a grain of salt.  " } else { "" };
-        q.text(&format!("{few}Patch {}, Master+ Solo queue, {}.", t.patch, t.region), r.cut_top(36.0), style(12.0, 400, p.faint).center());
+        q.text(&format!("{few}Patch {}, {} Solo queue, {}.", t.patch, t.ranks(), t.region), r.cut_top(36.0), style(12.0, 400, p.faint).center());
     }
     #[allow(clippy::too_many_arguments)]
     fn runes(&self, q: &mut Painter, a: Rect, k: &Count, name: &str, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
