@@ -198,6 +198,93 @@ impl Overlay {
     }
 }
 
+/// The gold difference of every lane, in a column that lies on the game's own scoreboard.
+/// How big that is depends on the player's HUD, so the column can be dragged and its rows spread.
+pub struct Board {
+    pub hwnd: HWND,
+    _target: DesktopWindowTarget,
+    layer: Layer,
+    shown: bool,
+    said: String,
+}
+impl Board {
+    pub fn new(gfx: &Rc<Gfx>, hwnd: HWND, target: DesktopWindowTarget) -> Result<Board> {
+        let root = gfx.compositor.CreateContainerVisual()?;
+        target.SetRoot(&root)?;
+        let layer = gfx.layer()?;
+        root.Children()?.InsertAtTop(&layer.visual)?;
+        Ok(Board { hwnd, _target: target, layer, shown: false, said: String::new() })
+    }
+    pub fn hide(&mut self) {
+        if std::mem::replace(&mut self.shown, false) {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+    }
+    pub fn show(&mut self, g: &Game, moving: bool, game: RECT, at: (f32, f32, f32)) -> Result<()> {
+        let place = column(game, at);
+        let (w, h) = (place.right - place.left, place.bottom - place.top);
+        let diffs = g.rows();
+        let said = format!("{diffs:?}{moving}{w}{h}");
+        if said != self.said || self.layer.stale() {
+            self.said = said;
+            self.layer.paint(w as f32, h as f32, 1.0, |q| paint_board(q, &diffs, moving))?;
+        }
+        unsafe {
+            let mut r = RECT::default();
+            GetWindowRect(self.hwnd, &mut r)?;
+            // While it is dragged, only its size is decided here.
+            let same = if moving && self.shown { (r.right - r.left, r.bottom - r.top) == (w, h) } else { r == place };
+            if !self.shown || !same {
+                SetWindowPos(self.hwnd, Some(HWND_TOPMOST), place.left, place.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+                self.shown = true;
+            }
+        }
+        Ok(())
+    }
+    /// Where it was dragged to.
+    pub fn share(&self, game: RECT, pitch: f32) -> (f32, f32, f32) {
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
+        let high = (game.bottom - game.top).max(1) as f32;
+        let mid = |a: i32, b: i32| (a + b) as f32 / 2.0;
+        ((mid(r.left, r.right) - mid(game.left, game.right)) / high, (mid(r.top, r.bottom) - game.top as f32) / high, pitch)
+    }
+}
+/// How far apart the rows may be.
+pub fn spread(pitch: f32, more: bool) -> f32 {
+    (pitch + if more { 0.001 } else { -0.001 }).clamp(0.025, 0.13)
+}
+/// The column's window for a game that covers `game`.
+fn column(game: RECT, at: (f32, f32, f32)) -> RECT {
+    let high = (game.bottom - game.top) as f32;
+    let (w, h) = ((high * at.2 * 1.4).round(), (high * at.2 * 5.0).round());
+    let x = (game.left + game.right) as f32 / 2.0 + high * at.0 - w / 2.0;
+    let y = game.top as f32 + high * at.1 - h / 2.0;
+    let (x, y) = (x.round() as i32, y.round() as i32);
+    RECT { left: x, top: y, right: x + w as i32, bottom: y + h as i32 }
+}
+fn paint_board(q: &mut Painter, diffs: &[i64], moving: bool) {
+    let p = Palette::new(true, rgb(0x5eeabe), 0.8);
+    let a = q.area();
+    if moving {
+        q.fill(a, 12.0, Color::BLACK.alpha(0.35));
+        q.stroke(a.inset(1.0, 1.0), 12.0, 1.5, p.accent.alpha(0.8));
+    }
+    let row = a.h / 5.0;
+    for (i, d) in diffs.iter().take(5).enumerate() {
+        // Small enough to stay between two rows of items, beside the names.
+        let size = row * 0.19;
+        let text = signed(*d);
+        let w = (q.measure(&text, size, 700) + size * 1.2).min(a.w - 4.0);
+        let h = size * 1.7;
+        let b = rect(a.right() - w, a.y + row * (i as f32 + 0.5) - h / 2.0, w, h);
+        q.fill(b, b.h / 2.0, rgb(0x0a0f14).alpha(0.9));
+        q.text(&text, b, style(size, 700, colour(*d, &p)).center());
+    }
+}
+
 const PAD: f32 = 20.0;
 const GAP: f32 = 18.0;
 
@@ -275,6 +362,16 @@ fn paint_lanes(q: &mut Painter, g: &Game, p: &Palette, pics: &mut Pics) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_column_goes_by_the_height_of_the_game() {
+        let at = (0.0, 0.5, 0.06);
+        let (a, b) = (column(RECT { left: 0, top: 0, right: 2560, bottom: 1440 }, at), column(RECT { left: 100, top: 0, right: 5220, bottom: 1440 }, at));
+        // As big and as high up on a wide screen, and still in the middle.
+        assert_eq!((a.right - a.left, a.top, a.bottom), (b.right - b.left, b.top, b.bottom));
+        assert_eq!(((a.left + a.right) / 2, (b.left + b.right) / 2), (1280, 2660));
+        assert_eq!(a.bottom - a.top, 432);
+        assert!(spread(0.13, true) <= 0.13 && spread(0.06, true) > 0.06 && spread(0.06, false) < 0.06);
+    }
     #[test]
     fn a_timer_says_what_is_left() {
         let t = |at| Timer { what: What::Dragon, when: When::At(at) };

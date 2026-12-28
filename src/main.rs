@@ -17,7 +17,7 @@ mod work;
 
 use data::{Config, LookupError};
 use look::{style, Aligned, Pics};
-use overlay::Overlay;
+use overlay::{Board, Overlay};
 use pages::{field_inner, field_rect, Act, Field, Hit, Look, Page, State, FIELD_TEXT, PAGES};
 use smooth_compose::effect::Effect;
 use smooth_compose::glass::{put, ui_color};
@@ -113,6 +113,7 @@ struct App {
     mouse: (f32, f32),
     caret: Caret,
     overlay: Overlay,
+    board: Board,
     work: Work,
     st: State,
     pics: Pics,
@@ -199,7 +200,8 @@ fn main() -> Result<()> {
         let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class(), w!("Ambush.GG"), WS_OVERLAPPEDWINDOW, (screen.0 - w) / 2, (screen.1 - h) / 2, w, h, None, None, Some(inst), None)?;
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
         let over = CreateWindowExW(ex, class_over(), w!("Ambush.GG overlay"), WS_POPUP, 0, 0, 10, 10, None, None, Some(inst), None)?;
-        let app = App::new(hwnd, over)?;
+        let board = CreateWindowExW(ex, class_over(), w!("Ambush.GG scoreboard"), WS_POPUP, 0, 0, 10, 10, None, None, Some(inst), None)?;
+        let app = App::new(hwnd, over, board)?;
         APP.with(|a| *a.borrow_mut() = Some(app));
         // Makes the new frame count.
         SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
@@ -260,7 +262,7 @@ fn game_area() -> Option<(HWND, RECT)> {
 }
 
 impl App {
-    fn new(hwnd: HWND, over: HWND) -> Result<App> {
+    fn new(hwnd: HWND, over: HWND, board: HWND) -> Result<App> {
         unsafe {
             for h in [hwnd, over] {
                 let on = BOOL(1);
@@ -304,6 +306,7 @@ impl App {
             let blooms = [Bloom::new(&gfx, &bar)?, Bloom::new(&gfx, &port)?];
             let icons = (0..=LOGO).map(|_| Icon::new(&gfx, &bar)).collect::<Result<Vec<_>>>()?;
             let overlay = Overlay::new(&gfx, over, desk.CreateDesktopWindowTarget(over, true)?)?;
+            let board = Board::new(&gfx, board, desk.CreateDesktopWindowTarget(board, true)?)?;
             let cfg = Config::load();
             let motion = look::motion(cfg.calm, cfg.speed);
             let work = Work::start(hwnd, cfg.collect, cfg.share, cfg.rank);
@@ -329,6 +332,7 @@ impl App {
                 mouse: (480.0, 200.0),
                 caret,
                 overlay,
+                board,
                 work,
                 st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default() },
                 pics: Pics::default(),
@@ -756,11 +760,15 @@ impl App {
             Act::Me => self.search(String::new()),
             Act::Find(n) => self.search(n),
             Act::Overlay => self.set(|c| c.overlay = !c.overlay),
-            Act::Lanes => self.set(|c| c.lanes_on_tab = !c.lanes_on_tab),
+            Act::Lanes(n) => {
+                self.set(|c| (c.lanes_on_tab, c.on_board) = (n > 0, n == 2));
+                self.scroll_to(self.scroll, false);
+            }
+            Act::Rows(more) => self.set(|c| c.board.2 = overlay::spread(c.board.2, more)),
             Act::Cs => self.set(|c| c.cs = !c.cs),
             Act::Size(n) => self.set(|c| c.size = n),
             Act::Home => {
-                self.set(|c| c.at = Config::default().at);
+                self.set(|c| (c.at, c.board) = (Config::default().at, Config::default().board));
                 // While it is being placed it only moves by hand, so start it over.
                 if self.st.moving {
                     self.place(false);
@@ -999,12 +1007,15 @@ impl App {
         // Clicks go through the strip to the game, except while it is being placed. A layered window
         // that only the compositor draws into never gets the mouse, so that has to go as well.
         unsafe {
-            let ex = GetWindowLongPtrW(self.overlay.hwnd, GWL_EXSTYLE);
-            let through = (WS_EX_TRANSPARENT | WS_EX_LAYERED).0 as isize;
-            SetWindowLongPtrW(self.overlay.hwnd, GWL_EXSTYLE, if on { ex & !through } else { ex | through });
+            for h in [self.overlay.hwnd, self.board.hwnd] {
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                let through = (WS_EX_TRANSPARENT | WS_EX_LAYERED).0 as isize;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, if on { ex & !through } else { ex | through });
+            }
         }
         if on {
             self.overlay.hide(&Motion { reduced: true, ..self.motion });
+            self.board.hide();
         }
         if self.st.page == Page::Settings {
             self.paint_page();
@@ -1223,14 +1234,21 @@ impl App {
             };
             let tab = unsafe { GetAsyncKeyState(VK_TAB.0 as i32) } < 0;
             let open = self.st.cfg.lanes_on_tab && (self.st.moving || tab);
+            let on_board = self.st.cfg.on_board;
             let r = area.map_or_else(|| monitor_of(self.hwnd), |a| a.1);
             let dpi = unsafe { GetDpiForWindow(area.map_or(self.hwnd, |a| a.0)) } as f32 / 96.0;
-            let _ = self.overlay.show(g, open, self.st.moving, r, dpi.max(1.0), &self.st.cfg, &mut self.pics, &self.motion);
+            let _ = self.overlay.show(g, open && !on_board, self.st.moving, r, dpi.max(1.0), &self.st.cfg, &mut self.pics, &self.motion);
+            if open && on_board && !g.rows().is_empty() {
+                let _ = self.board.show(g, self.st.moving, r, self.st.cfg.board);
+            } else {
+                self.board.hide();
+            }
             for pic in self.pics.wanted.drain(..) {
                 self.work.pic(pic);
             }
         } else {
             self.overlay.hide(&self.motion);
+            self.board.hide();
         }
         self.overlay.tick();
         let need = self.st.moving || self.st.game.is_some() || self.overlay.shown() || unsafe { IsWindowVisible(self.overlay.hwnd) }.as_bool();
@@ -1573,15 +1591,27 @@ unsafe extern "system" fn over_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
     match m {
         WM_NCHITTEST => {
             let (x, y) = point(l);
-            let on = with(|a| a.st.moving && a.overlay.hit(x, y)).unwrap_or(false);
+            let on = with(|a| a.st.moving && (h == a.board.hwnd || a.overlay.hit(x, y))).unwrap_or(false);
             return LRESULT(if on { HTCAPTION as isize } else { HTTRANSPARENT as isize });
         }
         WM_EXITSIZEMOVE => {
             with(|a| {
                 let r = game_area().map_or_else(|| monitor_of(a.hwnd), |g| g.1);
-                a.st.cfg.at = a.overlay.share(r);
+                if h == a.board.hwnd {
+                    a.st.cfg.board = a.board.share(r, a.st.cfg.board.2);
+                } else {
+                    a.st.cfg.at = a.overlay.share(r);
+                }
                 a.st.cfg.save();
             });
+        }
+        WM_MOUSEWHEEL => {
+            with(|a| {
+                if a.st.moving && h == a.board.hwnd {
+                    a.act(Act::Rows((w.0 >> 16) as i16 > 0));
+                }
+            });
+            return LRESULT(0);
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_CLOSE => return LRESULT(0),

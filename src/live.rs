@@ -196,6 +196,14 @@ pub struct Game {
     pub cs_per_min: f32,
 }
 impl Game {
+    /// The gold difference of every row of the scoreboard. The game lists the players in the order of
+    /// its scoreboard, so this also holds where nobody has a lane. Nothing if a row would have no opponent.
+    pub fn rows(&self) -> Vec<i64> {
+        if self.ours.len() != self.theirs.len() || self.ours.len() > 5 {
+            return vec![];
+        }
+        self.ours.iter().zip(&self.theirs).map(|(a, b)| a.gold as i64 - b.gold as i64).collect()
+    }
     pub fn gold(&self) -> (u32, u32) {
         let sum = |s: &[Seat]| s.iter().map(|p| p.gold).sum();
         (sum(&self.ours), sum(&self.theirs))
@@ -342,6 +350,9 @@ mod tests {
         let g = build(&p, &[], &s, "me#1", |id| (id < 5).then_some(id * 1000)).unwrap();
         assert_eq!(g.gold(), (2100, 1000));
         assert!(g.ours[0].me && !g.theirs[0].me && !g.lanes);
+        assert!(g.ours.len() != g.theirs.len() || g.rows()[0] == g.ours[0].gold as i64 - g.theirs[0].gold as i64);
+        assert_eq!(sample(0.0).rows(), [-500, 1150, 1400, -450, 450]);
+        assert!(Game { theirs: vec![], ..sample(0.0) }.rows().is_empty());
         assert_eq!(g.ours[0].champ, "Ahri");
     }
     #[test]

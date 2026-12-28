@@ -1088,7 +1088,13 @@ impl Pic {
 #[serde(default)]
 pub struct Config {
     pub overlay: bool,
+    /// The gold difference of every lane while Tab is held…
     pub lanes_on_tab: bool,
+    /// …next to the rows of the game's scoreboard instead of below the strip.
+    pub on_board: bool,
+    /// Where those rows are, all as shares of the game's height, because that is what its HUD goes by:
+    /// the middle of the column from the middle of the screen, its middle from the top, and from row to row.
+    pub board: (f32, f32, f32),
     pub cs: bool,
     /// 0 small, 1 medium, 2 large
     pub size: u8,
@@ -1110,12 +1116,20 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { overlay: true, lanes_on_tab: true, cs: true, size: 1, at: (0.5, 0.012), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true, share: true, rank: 0 }
+        Config { overlay: true, lanes_on_tab: true, on_board: false, board: (-0.058, 0.44, 0.0701), cs: true, size: 1, at: (0.5, 0.035), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true, share: true, rank: 0 }
     }
 }
 impl Config {
     pub fn load() -> Config {
-        std::fs::read(folder().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut c: Config = std::fs::read(folder().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        c.lower();
+        c
+    }
+    /// Up to version 1.2 the strip began at the very top, over the game's own timers. Whoever moved it keeps their place.
+    fn lower(&mut self) {
+        if self.at == (0.5, 0.012) {
+            self.at = Config::default().at;
+        }
     }
     pub fn save(&self) {
         let _ = std::fs::write(folder().join("config.json"), serde_json::to_vec_pretty(self).unwrap_or_default());
@@ -1131,6 +1145,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_an_unmoved_strip_goes_down() {
+        let at = |s: &str| {
+            let mut c: Config = serde_json::from_str(s).unwrap();
+            c.lower();
+            c.at
+        };
+        assert_eq!(at(r#"{"at":[0.5,0.012]}"#), Config::default().at);
+        assert_eq!(at(r#"{"at":[0.3,0.012]}"#), (0.3, 0.012));
+        assert_eq!(at("{}"), Config::default().at);
+    }
     #[test]
     fn the_lockfile_is_read() {
         assert_eq!(parse_lock("LeagueClient:1234:52345:s3cret:https\n"), Some((52345, "s3cret".into())));

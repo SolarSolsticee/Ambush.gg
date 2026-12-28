@@ -36,7 +36,10 @@ pub enum Act {
     Me,
     Find(String),
     Overlay,
-    Lanes,
+    /// Lane gold with Tab: not at all, below the strip, on the scoreboard.
+    Lanes(u8),
+    /// Rows of the scoreboard further apart, or closer.
+    Rows(bool),
     Cs,
     Size(u8),
     Place,
@@ -255,7 +258,7 @@ impl State {
             Page::Friends => self.friends_height(),
             Page::Tiers => self.tiers_height(),
             Page::Champs => self.pool_height(w),
-            Page::Settings => 1000.0 + 3.0 * (64.0 + GAP),
+            Page::Settings => 1000.0 + (3.0 + (self.cfg.lanes_on_tab && self.cfg.on_board) as u8 as f32) * (64.0 + GAP),
         }
     }
     pub fn paint(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
@@ -500,7 +503,6 @@ impl State {
         q.text("In-game overlay", r.cut_top(40.0), style(14.0, 600, p.dim));
         let rows = [
             ("Show the overlay", "Gold difference and objective timers on top of the game", self.cfg.overlay, Act::Overlay),
-            ("Lanes with the scoreboard", "Hold Tab to see the gold difference of every lane", self.cfg.lanes_on_tab, Act::Lanes),
             ("CS per minute", "Your own farm at the end of the strip", self.cfg.cs, Act::Cs),
         ];
         for (a, b, on, act) in rows {
@@ -509,6 +511,22 @@ impl State {
             label(q, c, a, b, p);
             toggle(q, c, on, p);
             hits.push(Hit { at: c, radius: 16.0, act });
+        }
+        let c = r.cut_top(64.0);
+        r.cut_top(GAP);
+        label(q, c, "Gold with Tab", if self.cfg.on_board { "The gold difference of every row, in any mode" } else { "The gold difference of every lane" }, p);
+        let on = if !self.cfg.lanes_on_tab { 0 } else { 1 + self.cfg.on_board as usize };
+        segments(q, rect(c.right() - 392.0, c.cy() - 17.0, 374.0, 34.0), &["Off", "Below the strip", "On the scoreboard"], on, p, hits, |i| Act::Lanes(i as u8));
+        if on == 2 {
+            let c = r.cut_top(64.0);
+            r.cut_top(GAP);
+            label(q, c, "Fit the scoreboard", "Distance between the rows. Move it, below, drags the column", p);
+            for (x, icon, more) in [(94.0, '\u{E738}', false), (52.0, '\u{E710}', true)] {
+                let b = rect(c.right() - x, c.cy() - 17.0, 34.0, 34.0);
+                q.fill(b, 17.0, p.track);
+                q.icon(icon, b, 11.0, p.text);
+                hits.push(Hit { at: b, radius: 17.0, act: Act::Rows(more) });
+            }
         }
         let c = r.cut_top(64.0);
         r.cut_top(GAP);
@@ -524,7 +542,7 @@ impl State {
             hits.push(Hit { at: s, radius: 14.0, act: Act::Size(i as u8) });
         }
         let c = r.cut_top(64.0);
-        label(q, c, "Position", if self.moving { "Drag the strip to where you want it" } else { "Shows the overlay with made-up numbers" }, p);
+        label(q, c, "Position", if self.moving && self.cfg.lanes_on_tab && self.cfg.on_board { "Drag the strip and the gold column. Scroll on the column to spread its rows" } else if self.moving { "Drag the strip to where you want it" } else { "Shows the overlay with made-up numbers" }, p);
         let b = rect(c.right() - 118.0, c.cy() - 17.0, 100.0, 34.0);
         q.fill(b, 17.0, if self.moving { p.accent } else { p.track });
         q.text(if self.moving { "Done" } else { "Move it" }, b, style(13.0, 600, if self.moving { p.on_accent } else { p.text }).center());
