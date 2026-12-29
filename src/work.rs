@@ -92,7 +92,8 @@ pub fn testing() -> bool {
 }
 
 pub fn game_window() -> Option<HWND> {
-    unsafe { FindWindowW(w!("RiotWindowClass"), PCWSTR::null()).ok().filter(|h| !h.is_invalid()) }
+    let (class, name) = if testing() { (PCWSTR::null(), w!("AmBush pretend game")) } else { (w!("RiotWindowClass"), PCWSTR::null()) };
+    unsafe { FindWindowW(class, name).ok().filter(|h| !h.is_invalid()) }
 }
 
 impl Work {
@@ -383,6 +384,12 @@ fn watch(post: Post, names: Arc<RwLock<Arc<Names>>>, seen: Arc<AtomicBool>) {
             let stats: Stats = h.json("/liveclientdata/gamestats").ok()?;
             let players: Vec<Player> = h.json("/liveclientdata/playerlist").ok()?;
             let events: Events = h.json("/liveclientdata/eventdata").ok()?;
+            if !live::knows(&players, &me) {
+                // The game and the client do not always agree on how a name is written.
+                if let Some((name, _)) = data::me().filter(|m| live::knows(&players, &m.0)) {
+                    me = name;
+                }
+            }
             let n = names.read().unwrap().clone();
             live::build(&players, &events.events, &stats, &me, |i| n.prices.get(&i).copied()).map(|mut g| {
                 for s in g.ours.iter_mut().chain(&mut g.theirs) {

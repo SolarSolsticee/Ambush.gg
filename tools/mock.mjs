@@ -100,7 +100,7 @@ function game(url) {
   if (over) return undefined;
   const players = Object.entries(sides).flatMap(([team, list]) => list.map((c, i) => ({
     championName: c, rawChampionName: `game_character_displayname_${c}`, level: 13 - i, position: LANES[i], team,
-    riotId: team === "ORDER" && i === 2 ? "Demo Player#NA1" : `${c} Main#${100 + i}`, riotIdGameName: "", summonerName: "",
+    riotId: team === (process.env.SIDE === "right" ? "CHAOS" : "ORDER") && i === 2 ? "Demo Player#NA1" : `${c} Main#${100 + i}`, riotIdGameName: "", summonerName: "",
     items: (team === "ORDER" ? carry[i] : carry[(i + 1) % 5].slice(0, 2)).map((itemID) => ({ itemID, count: 1, price: 1 })),
     scores: { kills: (i * 3) % 7, deaths: i, assists: 6 - i, creepScore: 180 - i * 25 } })));
   switch (url.pathname) {

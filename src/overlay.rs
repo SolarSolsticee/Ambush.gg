@@ -223,7 +223,8 @@ impl Board {
         }
     }
     pub fn show(&mut self, g: &Game, moving: bool, game: RECT, at: (f32, f32, f32)) -> Result<()> {
-        let place = column(game, at);
+        // The numbers are about our team, so they stand on its side.
+        let place = column(game, (at.0 + across(at, g.right), at.1, at.2));
         let (w, h) = (place.right - place.left, place.bottom - place.top);
         let diffs = g.rows();
         let said = format!("{diffs:?}{moving}{w}{h}");
@@ -244,13 +245,17 @@ impl Board {
         Ok(())
     }
     /// Where it was dragged to.
-    pub fn share(&self, game: RECT, pitch: f32) -> (f32, f32, f32) {
+    pub fn share(&self, game: RECT, pitch: f32, right: bool) -> (f32, f32, f32) {
         let mut r = RECT::default();
         let _ = unsafe { GetWindowRect(self.hwnd, &mut r) };
         let high = (game.bottom - game.top).max(1) as f32;
         let mid = |a: i32, b: i32| (a + b) as f32 / 2.0;
-        ((mid(r.left, r.right) - mid(game.left, game.right)) / high, (mid(r.top, r.bottom) - game.top as f32) / high, pitch)
+        ((mid(r.left, r.right) - mid(game.left, game.right)) / high - across((0.0, 0.0, pitch), right), (mid(r.top, r.bottom) - game.top as f32) / high, pitch)
     }
+}
+/// From the free space beside the names on the left to that on the right, for rows this far apart.
+fn across(at: (f32, f32, f32), right: bool) -> f32 {
+    if right { at.2 * 7.1 } else { 0.0 }
 }
 /// How far apart the rows may be.
 pub fn spread(pitch: f32, more: bool) -> f32 {

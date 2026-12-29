@@ -39,6 +39,14 @@ impl Player {
     pub fn champ_key(&self) -> &str {
         self.raw_champion_name.rsplit('_').next().unwrap_or("")
     }
+    /// The same person, however the name is written: with or without the tag, in another case,
+    /// or with the invisible signs that Riot sometimes puts around names.
+    fn like(&self, name: &str) -> bool {
+        let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric() || *c == '#').flat_map(|c| c.to_lowercase()).collect::<String>();
+        let (want, id) = (plain(name), plain(&self.riot_id));
+        let short = want.split('#').next().unwrap_or("");
+        !short.is_empty() && (want == id || [&self.riot_id_game_name, &self.summoner_name].iter().any(|n| plain(n) == want || plain(n) == short))
+    }
     fn is(&self, name: &str) -> bool {
         !name.is_empty() && [&self.riot_id, &self.riot_id_game_name, &self.summoner_name].iter().any(|n| *n == name)
     }
@@ -192,6 +200,8 @@ pub struct Game {
     pub ours: Vec<Seat>,
     pub theirs: Vec<Seat>,
     pub lanes: bool,
+    /// Our team is the one on the right of the scoreboard.
+    pub right: bool,
     pub timers: Vec<Timer>,
     pub cs_per_min: f32,
 }
@@ -214,7 +224,7 @@ const LANES: [&str; 5] = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
 pub const LANE_NAMES: [&str; 5] = ["Top", "Jungle", "Mid", "Bot", "Support"];
 
 pub fn build(players: &[Player], events: &[Event], stats: &Stats, me: &str, price: impl Fn(u32) -> Option<u32>) -> Option<Game> {
-    let mine = players.iter().find(|p| p.is(me)).or(players.first())?;
+    let mine = players.iter().find(|p| p.is(me)).or_else(|| players.iter().find(|p| p.like(me))).or(players.first())?;
     let seat = |p: &Player| Seat {
         name: if p.riot_id.is_empty() { p.summoner_name.clone() } else { p.riot_id.clone() },
         champ: p.champ_key().to_string(),
@@ -239,12 +249,18 @@ pub fn build(players: &[Player], events: &[Event], stats: &Stats, me: &str, pric
     Some(Game {
         time: stats.game_time,
         mode: stats.game_mode.clone(),
+        right: mine.team == "CHAOS",
         lanes: full(&ours) && full(&theirs),
         timers: if classic { timers(events, stats.game_time, &mine.team, team_of) } else { vec![] },
         cs_per_min: if stats.game_time > 60.0 { mine.scores.creep_score as f32 / (stats.game_time / 60.0) as f32 } else { 0.0 },
         ours: ours.into_iter().map(seat).collect(),
         theirs: theirs.into_iter().map(seat).collect(),
     })
+}
+
+/// Whether the player is found among the others by this name.
+pub fn knows(players: &[Player], me: &str) -> bool {
+    players.iter().any(|p| p.is(me) || p.like(me))
 }
 
 /// A made-up game, for placing the overlay without playing.
@@ -257,6 +273,7 @@ pub fn sample(time: f64) -> Game {
         ours: vec![seat("Garen", 13, (3, 2, 4), 168, 7900, false), seat("LeeSin", 12, (5, 3, 7), 121, 7450, false), seat("Ahri", 13, (6, 1, 5), 182, 9100, true), seat("Jinx", 11, (4, 2, 6), 174, 8350, false), seat("Thresh", 10, (1, 4, 12), 28, 4600, false)],
         theirs: vec![seat("Darius", 13, (4, 3, 2), 171, 8400, false), seat("Vi", 11, (2, 5, 6), 104, 6300, false), seat("Zed", 12, (3, 4, 1), 160, 7700, false), seat("Caitlyn", 12, (3, 3, 3), 191, 8800, false), seat("Lulu", 9, (0, 4, 8), 19, 4150, false)],
         lanes: true,
+        right: false,
         timers: vec![at(What::Dragon, 1174.0), at(What::Baron, 1200.0), at(What::EnemyInhib, 1290.0)],
         cs_per_min: 9.9,
     }
@@ -351,6 +368,13 @@ mod tests {
         assert_eq!(g.gold(), (2100, 1000));
         assert!(g.ours[0].me && !g.theirs[0].me && !g.lanes);
         assert!(g.ours.len() != g.theirs.len() || g.rows()[0] == g.ours[0].gold as i64 - g.theirs[0].gold as i64);
+        // On the other side, under a name that is written differently.
+        let two: Vec<Player> = [("Ann#1", "ORDER"), ("B\u{f6}b Lee#EUW", "CHAOS")].iter().map(|(n, t)| Player { riot_id: n.to_string(), team: t.to_string(), ..Default::default() }).collect();
+        for me in ["B\u{f6}b Lee#EUW", "\u{2066}b\u{f6}b lee\u{2069}#euw"] {
+            let g = build(&two, &[], &s, me, |_| None).unwrap();
+            assert!(g.right && g.ours[0].name == two[1].riot_id && knows(&two, me));
+        }
+        assert!(!build(&two, &[], &s, "Ann#1", |_| None).unwrap().right && !knows(&two, "Bob Lee#EUW"));
         assert_eq!(sample(0.0).rows(), [-500, 1150, 1400, -450, 450]);
         assert!(Game { theirs: vec![], ..sample(0.0) }.rows().is_empty());
         assert_eq!(g.ours[0].champ, "Ahri");

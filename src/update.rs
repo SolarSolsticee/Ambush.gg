@@ -46,6 +46,10 @@ fn place() -> Option<PathBuf> {
 fn is_in(exe: &Path, dir: &Path) -> bool {
     exe.parent().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy()))
 }
+/// A copy started from elsewhere while there is an installed one, for a trial. The Start menu stays with the other.
+pub fn guest() -> bool {
+    !installed() && place().is_some_and(|p| p.join("ambush.exe").exists())
+}
 /// Only the installed copy looks after itself; one that somebody put elsewhere is left alone.
 pub fn installed() -> bool {
     matches!((std::env::current_exe(), place()), (Ok(e), Some(p)) if is_in(&e, &p))

@@ -93,8 +93,21 @@ enum Later {
     Over(HWND, RECT),
     /// Back to where it was, and the game in front again.
     Under(HWND, WINDOWPLACEMENT, Option<HWND>),
+    Front(HWND),
     /// In sight, but without taking the keyboard from anybody.
     Peek(HWND),
+}
+
+/// Shift+Tab, as the overlay sees it.
+#[derive(Clone, Copy, PartialEq)]
+enum Keys {
+    Up,
+    Down,
+    /// Still held, but already answered.
+    Done,
+}
+fn held(k: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(k.0 as i32) < 0 }
 }
 
 /// Where "back" leads.
@@ -160,7 +173,10 @@ struct App {
     trail: Vec<Stop>,
     /// Shown on top of a game: where the window was before, and whether it was open.
     over: Option<(WINDOWPLACEMENT, bool)>,
+    /// Since when, and whether the window ever got the keyboard.
+    since: Option<(Instant, bool)>,
     hot: bool,
+    keys: Keys,
     /// A game ended and its match is not there yet.
     awaited: bool,
     placing: Option<Instant>,
@@ -203,8 +219,13 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
                     let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     let _ = SetWindowPlacement(h, &place);
                     if let Some(g) = game {
+                        // Where it was may be in the middle of the game, so it goes below that.
+                        let _ = SetWindowPos(h, Some(g), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         let _ = SetForegroundWindow(g);
                     }
+                }
+                Later::Front(h) => {
+                    let _ = SetForegroundWindow(h);
                 }
                 Later::Peek(h) => {
                     let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -266,7 +287,7 @@ fn main() -> Result<()> {
         SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
         with(|a| a.restyle());
         tray(hwnd, NIM_ADD);
-        if !work::testing() {
+        if !work::testing() && !update::guest() {
             shortcut::keep(Config::load().start_menu);
         }
         if !std::env::args().any(|a| a == "--tray") {
@@ -417,7 +438,9 @@ impl App {
                 asked: 0,
                 trail: vec![],
                 over: None,
+                since: None,
                 hot: false,
+                keys: Keys::Up,
                 awaited: false,
                 placing: None,
                 ticking: false,
@@ -1208,7 +1231,12 @@ impl App {
         }
         match self.over.take() {
             // It was open before: back to that, below the game.
-            Some((place, true)) => return self.later.push(Later::Under(self.hwnd, place, self.front_game())),
+            Some((mut place, true)) => {
+                if place.showCmd == SW_SHOWNORMAL.0 as u32 {
+                    place.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+                }
+                return self.later.push(Later::Under(self.hwnd, place, self.front_game()));
+            }
             Some((mut place, false)) => {
                 place.showCmd = SW_HIDE.0 as u32;
                 self.later.push(Later::Under(self.hwnd, place, self.front_game()));
@@ -1229,6 +1257,38 @@ impl App {
     fn front_game(&self) -> Option<HWND> {
         self.st.game.as_ref().and_then(|_| game_area()).map(|g| g.0)
     }
+    /// Follow Shift+Tab and the panel it opens. Windows tells about the keys as well, but a game can
+    /// switch that off, and then only looking helps. The panel waits for Tab to be let go, because the
+    /// game would believe it is still held if it lost the keyboard before.
+    fn follow_keys(&mut self, game: Option<HWND>, front: HWND) {
+        let ours = front == self.hwnd;
+        let near = self.st.cfg.hotkey && self.st.game.is_some() && (self.over.is_some() || game == Some(front));
+        let tab = unsafe { GetAsyncKeyState(VK_TAB.0 as i32) };
+        self.keys = match self.keys {
+            Keys::Up if near && tab != 0 && held(VK_SHIFT) && !held(VK_MENU) => Keys::Down,
+            Keys::Down if tab >= 0 => {
+                self.summon();
+                Keys::Up
+            }
+            Keys::Done if tab >= 0 => Keys::Up,
+            k => k,
+        };
+        let (Some((at, had)), true) = (self.since, self.over.is_some()) else { return };
+        if ours {
+            self.since = Some((at, true));
+        } else if game == Some(front) {
+            let (mut p, mut r) = (POINT::default(), RECT::default());
+            let away = unsafe { GetCursorPos(&mut p).is_ok() && GetWindowRect(self.hwnd, &mut r).is_ok() && !PtInRect(&r, p).as_bool() };
+            if (held(VK_LBUTTON) || held(VK_RBUTTON)) && away {
+                self.close();
+            } else if !had && at.elapsed().as_millis() < 1500 {
+                self.later.push(Later::Front(self.hwnd));
+            }
+        } else if had && !front.is_invalid() {
+            // Somewhere else altogether.
+            self.close();
+        }
+    }
     /// Shift+Tab in a game: both teams on top of it, and away again.
     fn summon(&mut self) {
         if self.over.is_some() {
@@ -1241,6 +1301,7 @@ impl App {
         let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         let _ = unsafe { GetWindowPlacement(self.hwnd, &mut place) };
         self.over = Some((place, self.visible));
+        self.since = Some((Instant::now(), false));
         self.go(Page::Live);
         self.later.push(Later::Over(self.hwnd, area));
         self.appear();
@@ -1467,8 +1528,9 @@ impl App {
         let area = game_area();
         let front = unsafe { GetForegroundWindow() };
         let playing = self.st.cfg.overlay && self.st.game.is_some() && (work::testing() || area.is_some_and(|a| a.0 == front));
+        self.follow_keys(area.map(|a| a.0), front);
         // Only while the game is in front, so that Shift+Tab stays what it is everywhere else.
-        let hot = !work::testing() && self.st.cfg.hotkey && self.st.game.is_some() && (self.over.is_some() || area.is_some_and(|a| a.0 == front));
+        let hot = self.st.cfg.hotkey && self.st.game.is_some() && (self.over.is_some() || area.is_some_and(|a| a.0 == front));
         if hot != self.hot {
             unsafe {
                 if hot {
@@ -1491,7 +1553,7 @@ impl App {
                     &sample
                 }
             };
-            let tab = unsafe { GetAsyncKeyState(VK_TAB.0 as i32) } < 0;
+            let tab = held(VK_TAB) && self.keys == Keys::Up && self.over.is_none();
             let open = self.st.cfg.lanes_on_tab && (self.st.moving || tab);
             let on_board = self.st.cfg.on_board;
             let r = area.map_or_else(|| monitor_of(self.hwnd), |a| a.1);
@@ -1755,16 +1817,11 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             return LRESULT(1);
         }
         WM_HOTKEY => {
-            with(|a| a.summon());
-            return zero;
-        }
-        // A click into the game sends it away.
-        WM_ACTIVATE if (w.0 & 0xffff) as u32 == WA_INACTIVE => {
             with(|a| {
-                if a.over.is_some() {
-                    a.close();
-                }
+                a.keys = Keys::Done;
+                a.summon();
             });
+            return zero;
         }
         WM_KEYDOWN => {
             with(|a| a.key(VIRTUAL_KEY(w.0 as u16)));
@@ -1878,7 +1935,7 @@ unsafe extern "system" fn over_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             with(|a| {
                 let r = game_area().map_or_else(|| monitor_of(a.hwnd), |g| g.1);
                 if h == a.board.hwnd {
-                    a.st.cfg.board = a.board.share(r, a.st.cfg.board.2);
+                    a.st.cfg.board = a.board.share(r, a.st.cfg.board.2, a.st.game.as_ref().is_some_and(|g| g.right));
                 } else {
                     a.st.cfg.at = a.overlay.share(r);
                 }
