@@ -1,8 +1,8 @@
 //! The strip above the game: one piece of glass that grows when the scoreboard is open.
 //! It is an ordinary window that lies on top. Nothing touches the game itself.
 use crate::data::{Config, Pic};
-use crate::live::{clock, signed, thousands, Game, Timer, What, When, LANE_NAMES};
-use crate::look::{style, Aligned, Pics};
+use crate::live::{clock, signed, thousands, Game, Timer, What, When};
+use crate::look::{role_icon, style, Aligned, Pics};
 use smooth_compose::{Backdrop, Gfx, Glass, GlassStyle, Layer, Painter, Shape};
 use smooth_motion::Motion;
 use smooth_shapes::color::{rgb, Color, Palette};
@@ -359,7 +359,7 @@ fn paint_lanes(q: &mut Painter, g: &Game, p: &Palette, pics: &mut Pics) {
         let top = c.cut_top(30.0);
         pics.draw(q, &Pic::Champ(a.champ.clone()), rect(top.x, top.y, 28.0, 28.0), 9.0, p);
         pics.draw(q, &Pic::Champ(b.champ.clone()), rect(top.right() - 28.0, top.y, 28.0, 28.0), 9.0, p);
-        q.text(LANE_NAMES[i], top.inset(28.0, 0.0), style(10.0, 400, p.faint).center());
+        role_icon(q, i, top, 17.0, p);
         q.text(&signed(d), c, style(13.0, 700, colour(d, p)).center());
     }
 }

@@ -26,6 +26,21 @@ impl Aligned for TextStyle {
     }
 }
 
+/// The icon of a role, in the middle of `a`. Made by tools/roles.py.
+pub fn role_icon(q: &Painter, role: usize, a: Rect, size: f32, p: &Palette) {
+    const EDGE: usize = 64 * 64 * 4;
+    thread_local!(static ALL: Vec<[Rc<Bitmap>; 2]> = include_bytes!("../res/roles.bgra").chunks(EDGE).map(|b| {
+        // White for dark windows, black for light ones; the pixels are premultiplied.
+        let black = b.chunks(4).flat_map(|c| [0, 0, 0, c[3]]).collect();
+        [Bitmap::new(64, 64, b.to_vec()), Bitmap::new(64, 64, black)]
+    }).collect());
+    ALL.with(|all| {
+        if let Some(i) = all.get(role) {
+            q.image(&i[!p.dark as usize], a.center(size, size), 0.0, 0.85);
+        }
+    });
+}
+
 /// Pictures by what they show. Asking for one that is missing puts it on the list to fetch.
 #[derive(Default)]
 pub struct Pics {

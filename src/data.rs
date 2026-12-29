@@ -174,6 +174,8 @@ pub struct Match {
     pub id: i64,
     pub queue_id: u32,
     pub champ: i32,
+    /// Where they played, if the mode has roles.
+    pub role: Option<u8>,
     pub win: bool,
     /// Ended before it counted.
     pub remake: bool,
@@ -200,6 +202,8 @@ pub struct Profile {
     pub tag: String,
     pub level: u32,
     pub icon: u32,
+    /// When this was read, in milliseconds since 1970.
+    pub at: i64,
     pub solo: Option<Queue>,
     pub flex: Option<Queue>,
     /// `None` when the client could not say.
@@ -241,6 +245,16 @@ pub fn queue_name(id: u32, mode: &str) -> Option<&'static str> {
     })
 }
 
+pub const SMITE: u32 = 11;
+/// The modes in which everybody gets a role before the game.
+pub fn has_roles(queue: u32) -> bool {
+    matches!(queue, 400 | 420 | 440 | 480 | 490 | 700)
+}
+/// The seats of both teams go from top to support. What the client calls "lane" is often wrong.
+fn role_of(queue: u32, seat: u32) -> Option<u8> {
+    (has_roles(queue) && (1..=10).contains(&seat)).then(|| ((seat - 1) % 5) as u8)
+}
+
 fn tidy(h: History, puuid: &str) -> Vec<Match> {
     let mut v: Vec<Match> = h
         .games
@@ -254,6 +268,7 @@ fn tidy(h: History, puuid: &str) -> Vec<Match> {
                 id: g.game_id,
                 queue_id: g.queue_id,
                 champ: p.champion_id,
+                role: role_of(g.queue_id, p.participant_id),
                 win: s.win,
                 remake: s.game_ended_in_early_surrender || g.game_duration < 210,
                 kda: (s.kills, s.deaths, s.assists),
@@ -345,7 +360,7 @@ fn ask(query: &str, keep: bool) -> Result<Profile, LookupError> {
     let seen = if keep { remember_games(&me.puuid, new) } else { merge(vec![], new) };
     let mastery = h.json::<Vec<Mastery>>(&format!("/lol-champion-mastery/v1/{id}/champion-mastery")).unwrap_or_default();
     let mastery = mastery.into_iter().map(|m| (m.champion_id, (m.champion_level, m.champion_points))).collect();
-    Ok(Profile { puuid: me.puuid, seen, mastery, solo: queue("RANKED_SOLO_5x5"), flex: queue("RANKED_FLEX_SR"), matches, name: me.game_name, tag: me.tag_line, level: me.summoner_level, icon: me.profile_icon_id })
+    Ok(Profile { puuid: me.puuid, seen, mastery, solo: queue("RANKED_SOLO_5x5"), flex: queue("RANKED_FLEX_SR"), matches, name: me.game_name, tag: me.tag_line, level: me.summoner_level, icon: me.profile_icon_id, at: crate::pages::now_ms() })
 }
 
 // ---------- champions of a player ----------
@@ -617,12 +632,15 @@ impl Side {
     }
 }
 impl Detail {
-    /// The one in the same lane on the other side. Games with roles list players in the order of the roles.
+    /// Everybody has a role. Such games list the players in the order of the roles.
+    pub fn lanes(&self) -> bool {
+        let sorted = |s: &Side| s.lines.len() == 5 && [s.lines[1].spells.0, s.lines[1].spells.1].contains(&SMITE);
+        self.sides.len() == 2 && self.sides.iter().all(sorted)
+    }
+    /// The one in the same lane on the other side.
     pub fn rival(&self, seat: u32) -> Option<&Line> {
         let [a, b] = &self.sides[..] else { return None };
-        const SMITE: u32 = 11;
-        let sorted = |s: &Side| s.lines.len() == 5 && [s.lines[1].spells.0, s.lines[1].spells.1].contains(&SMITE);
-        if !sorted(a) || !sorted(b) {
+        if !self.lanes() {
             return None;
         }
         let find = |x: &Side| x.lines.iter().position(|l| l.seat == seat);
@@ -1192,8 +1210,13 @@ mod tests {
         assert_eq!(at("{}"), Config::default().at);
     }
     #[test]
+    fn seats_tell_the_role() {
+        assert_eq!([1, 5, 6, 9].map(|s| role_of(420, s)), [Some(0), Some(4), Some(0), Some(3)]);
+        assert_eq!((role_of(450, 2), role_of(420, 0), role_of(420, 11)), (None, None, None));
+    }
+    #[test]
     fn the_match_just_played_is_known() {
-        let m = Match { id: 7, queue_id: 420, champ: 1, win: true, remake: false, kda: (0, 0, 0), cs: 0, level: 1, items: [0; 7], queue: "", seconds: 1800, started: 1_000_000, gold: 0, damage: 0, vision: 0 };
+        let m = Match { id: 7, queue_id: 420, champ: 1, role: None, win: true, remake: false, kda: (0, 0, 0), cs: 0, level: 1, items: [0; 7], queue: "", seconds: 1800, started: 1_000_000, gold: 0, damage: 0, vision: 0 };
         assert!(was_it(&m, Some(7), i64::MAX) && !was_it(&m, Some(8), 0));
         assert!(was_it(&m, None, 1_200_000) && !was_it(&m, None, 2_900_000));
     }

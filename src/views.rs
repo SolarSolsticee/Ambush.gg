@@ -1,9 +1,9 @@
 //! The larger lists: one match, champions of a player, friends, and the tier list.
-use crate::insight::{badge, mine, notes_line, Mark};
+use crate::insight::{badge, facing, mine, notes_line, Mark, FACING};
 use crate::data::{self, Detail, Doing, Friend, Kind, LookupError, Match, Pic, Profile, Side, Story};
 use crate::live::{clock, signed, thousands};
-use crate::look::{style, Aligned, Pics};
-use crate::pages::{paint_line, ago, empty, now_ms, rank_name, ratio, Act, Hit, Page, State};
+use crate::look::{role_icon, style, Aligned, Pics};
+use crate::pages::{paint_line, played, ago, empty, now_ms, rank_name, ratio, Act, Hit, Page, State};
 use crate::riot::{Board, WatchError};
 use crate::tiers::{self, Row};
 use smooth_compose::Painter;
@@ -19,6 +19,8 @@ pub struct Opened {
     pub part: u8,
     /// Whom the second part is about.
     pub seat: u32,
+    /// Which opponents are shown in full.
+    pub wide: Option<usize>,
 }
 
 /// A game somebody is in right now.
@@ -41,6 +43,10 @@ fn across(w: f32) -> usize {
     ((w / 215.0) as usize).clamp(2, 6)
 }
 const GAP: f32 = 6.0;
+/// A finished match: what is said about the teams, one player, and the room between opponents.
+const HEAD: f32 = 62.0;
+const FACE: f32 = 78.0;
+const MIDDLE: f32 = 88.0;
 pub const ROLE_NAMES: [&str; 6] = ["Top", "Jungle", "Mid", "Bot", "Support", "All"];
 pub const KINDS: [(Kind, &str); 4] = [(Kind::All, "All"), (Kind::Ranked, "Ranked"), (Kind::Normal, "Normal"), (Kind::Aram, "ARAM")];
 
@@ -96,7 +102,11 @@ impl State {
         if two_sides(o) && o.part == 2 {
             return 52.0 + self.story_height(o);
         }
-        let sides: f32 = d.sides.iter().map(|s| 78.0 + s.lines.len() as f32 * LINE).sum();
+        let sides: f32 = if two_sides(o) {
+            HEAD + GAP + rows(d) as f32 * (FACE + GAP) + if o.wide.is_some() { FACING + GAP } else { 0.0 }
+        } else {
+            d.sides.iter().map(|s| 78.0 + s.lines.len() as f32 * LINE).sum()
+        };
         52.0 + sides + if matches!(o.story, Some(None)) || !two_sides(o) { 0.0 } else { 182.0 } + 20.0
     }
     pub fn paint_detail(&self, q: &mut Painter, mut r: Rect, o: &Opened, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
@@ -134,9 +144,113 @@ impl State {
             }
         }
         let most = d.sides.iter().flat_map(|s| &s.lines).map(|l| l.damage).max().unwrap_or(1).max(1);
+        if two_sides(o) {
+            return self.paint_teams(q, r, o, d, most, p, pics, hits);
+        }
         for s in &d.sides {
             self.side(q, &mut r, d, s, m, most, p, pics, hits);
         }
+    }
+    /// Both teams as each other's mirror image: opponents share a row, with their role in the middle.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_teams(&self, q: &mut Painter, mut r: Rect, o: &Opened, d: &Detail, most: u32, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let own = mine(d, &o.of).map(|l| l.seat);
+        // The one whose history this is stands on the left.
+        let first = own.and_then(|n| d.sides.iter().position(|s| s.lines.iter().any(|l| l.seat == n))).unwrap_or(0);
+        let sides = [&d.sides[first], &d.sides[1 - first]];
+        let halves = |row: Rect| {
+            let w = (row.w - MIDDLE) / 2.0;
+            [rect(row.x, row.y, w, row.h), rect(row.right() - w, row.y, w, row.h)]
+        };
+        let row = r.cut_top(HEAD);
+        r.cut_top(GAP);
+        for (i, (s, a)) in sides.into_iter().zip(halves(row)).enumerate() {
+            q.fill(a, 16.0, p.card);
+            let t = |s: smooth_compose::TextStyle| if i == 0 { s } else { s.right() };
+            let mut a = a.inset(14.0, 8.0);
+            let mut top = a.cut_top(24.0);
+            let word = if i == 0 { top.cut_left(70.0) } else { top.cut_right(70.0) };
+            q.text(if s.win { "Victory" } else { "Defeat" }, word, t(style(15.0, 700, if s.win { p.good } else { p.bad })));
+            let gold: u32 = s.lines.iter().map(|l| l.gold).sum();
+            q.text(&format!("{} kills  \u{00B7}  {} gold", s.kills(), thousands(gold as i64)), top, t(style(12.0, 400, p.dim)));
+            for b in &s.bans {
+                let c = if i == 0 { a.cut_right(23.0) } else { a.cut_left(23.0) };
+                let c = c.center(19.0, 19.0);
+                pics.draw(q, &Pic::Champ(self.champ(*b).0), c, 6.0, p);
+                q.fill(c, 6.0, Color::BLACK.alpha(0.45));
+            }
+            let taken: Vec<String> = [(s.towers, "tower"), (s.dragons, "dragon"), (s.barons, "baron")].iter().filter(|x| x.0 > 0).map(|(n, w)| format!("{n} {w}{}", if *n == 1 { "" } else { "s" })).collect();
+            q.text(&taken.join("  \u{00B7}  "), a, t(style(11.0, 400, p.faint)));
+        }
+        let lanes = d.lanes();
+        for i in 0..rows(d) {
+            let row = r.cut_top(FACE);
+            r.cut_top(GAP);
+            let two = [sides[0].lines.get(i), sides[1].lines.get(i)];
+            for (left, (l, a)) in two.into_iter().zip(halves(row)).enumerate().map(|(n, x)| (n == 0, x)) {
+                let Some(l) = l else { continue };
+                self.face(q, a, d, sides[!left as usize], l, left, own == Some(l.seat), most, p, pics);
+                if !l.name.is_empty() {
+                    hits.push(Hit { at: a, radius: 16.0, act: Act::Find(l.name.clone()) });
+                }
+            }
+            let mid = row.center(MIDDLE - 12.0, row.h);
+            let [Some(a), Some(b)] = two else { continue };
+            let wide = o.wide == Some(i);
+            if wide {
+                q.fill(mid, 16.0, p.card);
+            }
+            let lead = a.gold as i64 - b.gold as i64;
+            if lanes {
+                role_icon(q, i, rect(mid.x, mid.y + 8.0, mid.w, 20.0), 18.0, p);
+            }
+            q.text(&signed(lead), rect(mid.x, mid.y + if lanes { 31.0 } else { 20.0 }, mid.w, 20.0), style(13.0, 700, crate::overlay::colour(lead, p)).center());
+            q.icon(if wide { '\u{E70E}' } else { '\u{E70D}' }, rect(mid.x, mid.bottom() - 25.0, mid.w, 18.0), 10.0, p.dim);
+            hits.push(Hit { at: mid, radius: 16.0, act: Act::Expand(i) });
+            if wide {
+                let a = r.cut_top(FACING);
+                r.cut_top(GAP);
+                facing(q, a, sides, [two[0].unwrap(), two[1].unwrap()], p, hits);
+            }
+        }
+    }
+    /// One player of a match, seen from the outside to the middle.
+    #[allow(clippy::too_many_arguments)]
+    fn face(&self, q: &mut Painter, a: Rect, d: &Detail, s: &Side, l: &data::Line, left: bool, own: bool, most: u32, p: &Palette, pics: &mut Pics) {
+        q.fill(a, 16.0, if own { p.accent.alpha(0.13) } else { p.card });
+        let near = |r: &mut Rect, w: f32| if left { r.cut_left(w) } else { r.cut_right(w) };
+        let far = |r: &mut Rect, w: f32| if left { r.cut_right(w) } else { r.cut_left(w) };
+        let t = |s: smooth_compose::TextStyle| if left { s } else { s.right() };
+        let e = |s: smooth_compose::TextStyle| if left { s.right() } else { s };
+        let mut c = a.inset(12.0, 9.0);
+        let (key, champ) = self.champ(l.champ);
+        let icon = near(&mut c, 42.0);
+        pics.draw(q, &Pic::Champ(key), rect(icon.x, icon.y, 42.0, 42.0), 13.0, p);
+        q.text(&format!("Lv {}", l.level), rect(icon.x, icon.y + 43.0, 42.0, 16.0), style(10.0, 400, p.faint).center());
+        near(&mut c, 10.0);
+        if let Some(k) = Mark::of(d, l.seat) {
+            let b = far(&mut c, 40.0);
+            badge(q, rect(b.x, b.y, b.w, 40.0), &k, p);
+            far(&mut c, 6.0);
+        }
+        let mut top = c.cut_top(20.0);
+        q.text(&format!("{} / {} / {}", l.kda.0, l.kda.1, l.kda.2), far(&mut top, 86.0), e(style(13.0, 600, p.text)));
+        q.text(if l.name.is_empty() { &champ } else { &l.name }, top, t(style(13.0, 600, p.text)));
+        let mut mid = c.cut_top(24.0);
+        q.text(&format!("{} CS", l.cs), far(&mut mid, 56.0), e(style(12.0, 400, p.dim)));
+        for k in l.items {
+            let slot = near(&mut mid, 22.0).center(20.0, 20.0);
+            if k == 0 {
+                q.fill(slot, 6.0, p.track.alpha(p.track.a * 0.5));
+            } else {
+                pics.draw(q, &Pic::Item(k), slot, 6.0, p);
+            }
+        }
+        q.text(&format!("{} damage", thousands(l.damage as i64)), far(&mut c, 92.0), e(style(11.0, 400, p.dim)));
+        let bar = rect(c.x, c.cy() - 2.0, c.w, 4.0);
+        q.fill(bar, 2.0, p.track);
+        let w = (bar.w * l.damage as f32 / most as f32).max(4.0);
+        q.fill(rect(if left { bar.x } else { bar.right() - w }, bar.y, w, 4.0), 2.0, if s.win { p.good } else { p.bad }.alpha(0.8));
     }
     #[allow(clippy::too_many_arguments)]
     fn side(&self, q: &mut Painter, r: &mut Rect, d: &Detail, s: &Side, m: &Match, most: u32, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
@@ -170,7 +284,6 @@ impl State {
         // Columns from the right; the name gets the rest.
         let wide = all.w > 800.0;
         let items = if wide { 7.0 * 25.0 + 6.0 } else { 0.0 };
-        let two = d.sides.len() == 2;
         let cols = [("Kills in", 54.0), ("Damage", if wide { 116.0 } else { 100.0 }), ("Gold", 52.0), ("CS", 42.0), ("Vision", 46.0)];
         let mut t = a.cut_top(20.0);
         t.cut_right(items);
@@ -178,9 +291,6 @@ impl State {
             q.text(n, t.cut_right(*w), style(11.0, 400, p.faint));
         }
         q.text("KDA", t.cut_right(96.0), style(11.0, 400, p.faint));
-        if two {
-            q.text("Score", t.cut_right(56.0), style(11.0, 400, p.faint).center());
-        }
         for l in &s.lines {
             let row = a.cut_top(LINE);
             let mine = mine(d, m).is_some_and(|x| x.seat == l.seat);
@@ -219,15 +329,10 @@ impl State {
             k = rect(k.x, k.y + 3.0, k.w, LINE - 6.0);
             q.text(&format!("{} / {} / {}", l.kda.0, l.kda.1, l.kda.2), k.cut_top(19.0), style(13.0, 600, p.text));
             q.text(&ratio(l.kda.0, l.kda.1, l.kda.2), k, style(11.0, 400, p.dim));
-            if let Some(k) = Mark::of(d, l.seat).filter(|_| two) {
-                badge(q, c.cut_right(56.0), &k, p);
-            }
             let mut n = rect(c.x, c.y + 3.0, c.w - 8.0, LINE - 6.0);
             q.text(if l.name.is_empty() { &name } else { &l.name }, n.cut_top(19.0), style(13.0, 600, p.text));
             q.text(&format!("{name}  \u{00B7}  Lv {}", l.level), n, style(11.0, 400, p.dim));
-            if two && s.lines.len() <= 5 {
-                hits.push(Hit { at: back, radius: 13.0, act: Act::Seat(l.seat) });
-            } else if !l.name.is_empty() {
+            if !l.name.is_empty() {
                 hits.push(Hit { at: back, radius: 13.0, act: Act::Find(l.name.clone()) });
             }
         }
@@ -408,35 +513,47 @@ impl State {
         q.text(&format!("{}  \u{00B7}  {time}", b.mode), title, style(13.0, 400, p.dim));
 
         let two = b.sides.len() == 2;
-        let mut cols = if two { r.columns(2, 12.0) } else { vec![r] };
+        let half = (r.w - MIDDLE) / 2.0;
+        let mut cols = if two { vec![rect(r.x, r.y, half, r.h), rect(r.right() - half, r.y, half, r.h)] } else { vec![r] };
+        if two && b.lanes {
+            for i in 0..5 {
+                let m = rect(r.cx() - MIDDLE / 2.0, r.y + 44.0 + i as f32 * (SEAT + GAP), MIDDLE, SEAT);
+                role_icon(q, i, rect(m.x, m.y + 14.0, m.w, 22.0), 20.0, p);
+                q.text(ROLE_NAMES[i], rect(m.x, m.y + 39.0, m.w, 18.0), style(11.0, 400, p.faint).center());
+            }
+        }
         for (i, side) in b.sides.iter().enumerate() {
+            let left = !two || i == 0;
+            let near = |r: &mut Rect, w: f32| if left { r.cut_left(w) } else { r.cut_right(w) };
+            let far = |r: &mut Rect, w: f32| if left { r.cut_right(w) } else { r.cut_left(w) };
+            let t = |s: smooth_compose::TextStyle| if left { s } else { s.right() };
+            let e = |s: smooth_compose::TextStyle| if left { s.right() } else { s };
             let c = &mut cols[if two { i } else { 0 }];
             let mut top = c.cut_top(44.0);
             let name = if two { ["Their team", "Opponents"][i].to_string() } else { format!("Team {}", i + 1) };
-            q.text(&name, top, style(14.0, 600, if i == 0 { p.good } else { p.bad }));
+            q.text(&name, near(&mut top, 100.0), t(style(14.0, 600, if i == 0 { p.good } else { p.bad })));
             for ban in b.bans.get(i).into_iter().flatten().rev() {
-                let s = top.cut_right(24.0);
-                let s = rect(s.x, s.cy() - 10.0, 20.0, 20.0);
+                let s = far(&mut top, 24.0).center(20.0, 20.0);
                 pics.draw(q, &Pic::Champ(self.champ(*ban).0), s, 6.0, p);
                 q.fill(s, 6.0, Color::BLACK.alpha(0.45));
             }
             if b.bans.get(i).is_some_and(|b| !b.is_empty()) {
-                q.text("Bans", top.cut_right(38.0), style(11.0, 400, p.faint));
+                q.text("Bans", far(&mut top, 38.0), t(style(11.0, 400, p.faint)));
             }
-            for s in side {
+            for (n, s) in side.iter().enumerate() {
                 let a = c.cut_top(SEAT);
                 c.cut_top(GAP);
                 q.fill(a, 15.0, if s.me { p.accent.alpha(0.13) } else { p.card });
                 let mut l = a.inset(9.0, 7.0);
                 let line = l.cut_bottom(18.0);
                 if let Some(Some(d)) = self.scouted.get(&s.name) {
-                    notes_line(q, rect(line.x + 2.0, line.y, line.w - 4.0, line.h), d, s.champ, true, p);
+                    notes_line(q, rect(line.x + 2.0, line.y, line.w - 4.0, line.h), d, s.champ, b.lanes.then_some(n), left, p);
                 }
                 let (key, champ) = self.champ(s.champ);
-                let icon = l.cut_left(38.0);
+                let icon = near(&mut l, 38.0);
                 pics.draw(q, &Pic::Champ(key), icon, 11.0, p);
-                l.cut_left(10.0);
-                let mut k = l.cut_right(118.0);
+                near(&mut l, 10.0);
+                let mut k = far(&mut l, 118.0);
                 let (up, down) = match &s.rank {
                     None => ("\u{2026}".to_string(), String::new()),
                     Some(None) if s.name.is_empty() => (String::new(), String::new()),
@@ -447,13 +564,14 @@ impl State {
                     }
                 };
                 if down.is_empty() {
-                    q.text(&up, k, style(12.0, 400, p.faint).right());
+                    q.text(&up, k, e(style(12.0, 400, p.faint)));
                 } else {
-                    q.text(&up, k.cut_top(19.0), style(12.0, 600, p.text).right());
-                    q.text(&down, k, style(11.0, 400, p.dim).right());
+                    q.text(&up, k.cut_top(19.0), e(style(12.0, 600, p.text)));
+                    q.text(&down, k, e(style(11.0, 400, p.dim)));
                 }
-                q.text(if s.name.is_empty() { "Hidden player" } else { &s.name }, l.cut_top(19.0), style(13.0, 600, if s.name.is_empty() { p.dim } else { p.text }));
-                q.text(&champ, l, style(11.0, 400, p.dim));
+                q.text(if s.name.is_empty() { "Hidden player" } else { &s.name }, l.cut_top(19.0), t(style(13.0, 600, if s.name.is_empty() { p.dim } else { p.text })));
+                let level = self.scouted.get(&s.name).and_then(|d| d.as_ref()).map_or(0, |d| d.level);
+                q.text(&played(&champ, level), l, t(style(11.0, 400, p.dim)));
                 if !s.name.is_empty() {
                     hits.push(Hit { at: a, radius: 15.0, act: Act::Find(s.name.clone()) });
                 }
@@ -661,6 +779,9 @@ impl State {
     }
 }
 
+fn rows(d: &Detail) -> usize {
+    d.sides.iter().map(|s| s.lines.len()).max().unwrap_or(0)
+}
 fn two_sides(o: &Opened) -> bool {
     matches!(&o.data, Some(Some(d)) if d.sides.len() == 2 && d.sides.iter().all(|s| s.lines.len() <= 5))
 }

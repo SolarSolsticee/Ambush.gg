@@ -1,9 +1,10 @@
 //! What the pages of the window look like. Painting a page also says what can be clicked on it.
 use crate::data::{self, Config, Friend, Kind, LookupError, Match, Names, Pic, Profile, Queue, Usual};
 use crate::live::{clock, signed, thousands, Game, Seat, LANE_NAMES};
-use crate::look::{style, Aligned, Pics};
+use crate::look::{role_icon, style, Aligned, Pics};
 use crate::overlay::{colour, say};
 use crate::tiers::{self, Tiers};
+use crate::notes::NOTES;
 use crate::update;
 use crate::insight::{badge, notes_line, Mark, Versus};
 use crate::views::{back_button, segments, Opened, Watched, KINDS};
@@ -66,7 +67,12 @@ pub enum Act {
     /// Restart into the new version.
     Renew,
     Install,
+    Notes,
     StartMenu,
+    /// Read the profile on screen again.
+    Reload,
+    /// More about two opponents of a match, or less.
+    Expand(usize),
     /// A part of an opened match, and one of its players.
     Part(u8),
     Seat(u32),
@@ -171,6 +177,8 @@ pub struct State {
     pub game: Option<Game>,
     pub cfg: Config,
     pub moving: bool,
+    /// The patch notes instead of the settings.
+    pub notes: bool,
     pub opened: Option<Opened>,
     pub watched: Option<Watched>,
     /// Champions instead of matches.
@@ -195,6 +203,9 @@ pub struct State {
     pub scouted: HashMap<String, Option<Profile>>,
     /// Whoever is signed in: name and picture.
     pub me: Option<(String, u32)>,
+    /// The profile on screen is being read again, and what became of that.
+    pub renewing: bool,
+    pub renew_note: &'static str,
     /// Where "back" leads from a profile.
     pub from: Option<String>,
 }
@@ -203,6 +214,11 @@ pub const FIELD_TEXT: f32 = 15.0;
 const ROW: f32 = 62.0;
 const SEAT: f32 = 76.0;
 const GAP: f32 = 6.0;
+/// The settings: the title of a part, one row. And the patch notes: the title of a version, one line.
+const PART: f32 = 34.0;
+const SETTING: f32 = 44.0;
+const NOTE_HEAD: f32 = 56.0;
+const NOTE: f32 = 24.0;
 /// The row with the way back above a profile.
 const BACK: f32 = 50.0;
 
@@ -239,7 +255,7 @@ impl State {
         if let Some(w) = self.watched.as_ref().filter(|w| w.on == self.page) {
             return w.data.is_none();
         }
-        self.page == Page::Players && (matches!(self.look, Look::Loading) || self.opened.as_ref().is_some_and(|o| o.data.is_none() || o.story.is_none()) || self.versus.as_ref().is_some_and(|v| v.data.is_none()))
+        self.page == Page::Players && (self.renewing || matches!(self.look, Look::Loading) || self.opened.as_ref().is_some_and(|o| o.data.is_none() || o.story.is_none()) || self.versus.as_ref().is_some_and(|v| v.data.is_none()))
     }
     /// The champion of the running champion select, with a role it is really played in.
     pub fn picked(&self) -> Option<(i32, u8)> {
@@ -261,7 +277,7 @@ impl State {
             Page::Friends => self.friends_height(),
             Page::Tiers => self.tiers_height(),
             Page::Champs => self.pool_height(w),
-            Page::Settings => 1000.0 + (5.0 + (self.cfg.lanes_on_tab && self.cfg.on_board) as u8 as f32) * (64.0 + GAP),
+            Page::Settings => self.settings_height(),
         }
     }
     /// A profile that was reached from elsewhere has a way back.
@@ -370,8 +386,12 @@ impl State {
         q.fill(b, 17.0, p.track);
         q.text("Compare", b, style(13.0, 600, p.text).center());
         hits.push(Hit { at: b, radius: 17.0, act: Act::Compare(String::new()) });
+        let b = rect(b.x - 42.0, b.y, 34.0, 34.0);
+        q.fill(b, 17.0, p.track);
+        q.icon('\u{E72C}', b, 13.0, if self.renewing { p.faint } else { p.text });
+        hits.push(Hit { at: b, radius: 17.0, act: Act::Reload });
         head = head.inset(14.0, 12.0);
-        head.w -= 228.0;
+        head.w -= 270.0;
         let face = head.cut_left(56.0);
         pics.draw(q, &Pic::Face(d.icon), face, 18.0, p);
         head.cut_left(14.0);
@@ -379,7 +399,8 @@ impl State {
         let nw = q.measure(&d.name, 22.0, 600);
         q.text(&d.name, top.cut_left(nw + 6.0), style(22.0, 600, p.text));
         q.text(&format!("#{}", d.tag), top, style(15.0, 400, p.faint));
-        q.text(&format!("Level {}", d.level), head, style(13.0, 400, p.dim));
+        let read = if self.renewing { "Reading again\u{2026}".to_string() } else if !self.renew_note.is_empty() { self.renew_note.to_string() } else { format!("Read {}", ago(now_ms() - d.at)) };
+        q.text(&format!("Level {}  \u{00B7}  {read}", d.level), head, style(13.0, 400, p.dim));
 
         let cards = r.cut_top(100.0).columns(3, 12.0);
         r.cut_top(12.0);
@@ -506,161 +527,179 @@ impl State {
                 if let Some(s) = s {
                     let c = rect(if left { row.x } else { row.right() - half }, row.y, half, row.h);
                     let champ = self.names.champs.iter().find(|n| n.1 .0 == s.champ).map_or(0, |n| *n.0);
-                    seat(q, rect(c.x, c.y, c.w, SEAT), s, left, p, pics, hits);
-                    if let Some(Some(d)) = self.scouted.get(&s.name) {
+                    let who = self.scouted.get(&s.name).and_then(|d| d.as_ref());
+                    seat(q, rect(c.x, c.y, c.w, SEAT), s, who.map_or(0, |d| d.level), left, p, pics, hits);
+                    if let Some(d) = who {
                         let l = rect(c.x + 14.0, c.bottom() - 24.0, c.w - 28.0, 18.0);
-                        notes_line(q, l, d, champ, left, p);
+                        notes_line(q, l, d, champ, g.lanes.then_some(i), left, p);
                     }
                 }
             }
             let m = row.center(mid, row.h);
             if g.lanes {
                 let d = g.ours[i].gold as i64 - g.theirs[i].gold as i64;
-                q.text(LANE_NAMES[i], rect(m.x, m.y + 16.0, m.w, 18.0), style(11.0, 400, p.faint).center());
-                q.text(&signed(d), rect(m.x, m.y + 34.0, m.w, 22.0), style(15.0, 700, colour(d, p)).center());
+                role_icon(q, i, rect(m.x, m.y + 9.0, m.w, 20.0), 18.0, p);
+                q.text(LANE_NAMES[i], rect(m.x, m.y + 30.0, m.w, 16.0), style(11.0, 400, p.faint).center());
+                q.text(&signed(d), rect(m.x, m.y + 46.0, m.w, 22.0), style(15.0, 700, colour(d, p)).center());
             }
         }
     }
 
-    fn settings(&self, q: &mut Painter, p: &Palette, hits: &mut Vec<Hit>) {
+    /// How many rows each part of the settings has right now.
+    fn setting_rows(&self) -> [usize; 4] {
+        let (i, k) = (self.has_invite as usize, self.has_key as usize);
+        [7, 2, (i + k).max(1) + i + k, 1]
+    }
+    fn settings_height(&self) -> f32 {
+        if self.notes {
+            return 56.0 + NOTES.iter().map(|n| NOTE_HEAD + n.2.len() as f32 * NOTE + 12.0).sum::<f32>() + 20.0;
+        }
+        self.setting_rows().iter().map(|n| PART + *n as f32 * SETTING + 8.0).sum::<f32>() + if self.key_note.is_empty() { 0.0 } else { 24.0 } + 110.0
+    }
+    fn paint_notes(&self, q: &mut Painter, p: &Palette, hits: &mut Vec<Hit>) {
         let mut r = q.area();
-        q.text("In-game overlay", r.cut_top(40.0), style(14.0, 600, p.dim));
-        let rows = [
-            ("Show the overlay", "Gold difference and objective timers on top of the game", self.cfg.overlay, Act::Overlay),
-            ("CS per minute", "Your own farm at the end of the strip", self.cfg.cs, Act::Cs),
-            ("Players with Shift+Tab", "Opens both teams on top of the game. Click someone to look them up", self.cfg.hotkey, Act::Hotkey),
-            ("Analysis after a game", "Ambush.GG shows how you did as soon as the match is in your history", self.cfg.after, Act::After),
-        ];
-        for (a, b, on, act) in rows {
-            let c = r.cut_top(64.0);
-            r.cut_top(GAP);
-            label(q, c, a, b, p);
-            toggle(q, c, on, p);
-            hits.push(Hit { at: c, radius: 16.0, act });
-        }
-        let c = r.cut_top(64.0);
-        r.cut_top(GAP);
-        label(q, c, "Gold with Tab", if self.cfg.on_board { "The gold difference of every row, in any mode" } else { "The gold difference of every lane" }, p);
-        let on = if !self.cfg.lanes_on_tab { 0 } else { 1 + self.cfg.on_board as usize };
-        segments(q, rect(c.right() - 392.0, c.cy() - 17.0, 374.0, 34.0), &["Off", "Below the strip", "On the scoreboard"], on, p, hits, |i| Act::Lanes(i as u8));
-        if on == 2 {
-            let c = r.cut_top(64.0);
-            r.cut_top(GAP);
-            label(q, c, "Fit the scoreboard", "Distance between the rows. Move it, below, drags the column", p);
-            for (x, icon, more) in [(94.0, '\u{E738}', false), (52.0, '\u{E710}', true)] {
-                let b = rect(c.right() - x, c.cy() - 17.0, 34.0, 34.0);
-                q.fill(b, 17.0, p.track);
-                q.icon(icon, b, 11.0, p.text);
-                hits.push(Hit { at: b, radius: 17.0, act: Act::Rows(more) });
+        let mut head = r.cut_top(56.0);
+        head.h = 42.0;
+        back_button(q, &mut head, p, hits);
+        q.text("Patch notes", head, style(15.0, 600, p.text));
+        for (version, date, lines) in NOTES {
+            let c = r.cut_top(NOTE_HEAD + lines.len() as f32 * NOTE);
+            r.cut_top(12.0);
+            q.fill(c, 18.0, p.card);
+            let mut c = c.inset(18.0, 0.0);
+            let mut top = c.cut_top(NOTE_HEAD - 12.0);
+            q.text(date, top.cut_right(160.0), style(12.0, 400, p.faint).right());
+            q.text(&format!("Version {version}"), top, style(14.0, 600, p.text));
+            for l in *lines {
+                let mut l2 = c.cut_top(NOTE);
+                let dot = l2.cut_left(14.0);
+                q.circle(dot.x + 3.0, dot.cy(), 2.0, p.accent);
+                q.text(l, l2, style(13.0, 400, p.dim));
             }
         }
-        let c = r.cut_top(64.0);
-        r.cut_top(GAP);
-        label(q, c, "Size", "", p);
-        let well = rect(c.right() - 224.0, c.cy() - 17.0, 206.0, 34.0);
-        q.fill(well, 17.0, p.well);
-        for (i, s) in well.inset(3.0, 3.0).columns(3, 0.0).into_iter().enumerate() {
-            let on = self.cfg.size == i as u8;
-            if on {
-                q.fill(s, 14.0, p.raised);
+    }
+    fn settings(&self, q: &mut Painter, p: &Palette, hits: &mut Vec<Hit>) {
+        if self.notes {
+            return self.paint_notes(q, p, hits);
+        }
+        let mut r = q.area();
+        let parts = self.setting_rows();
+        // The title of a part and the card for its rows.
+        let mut part = |q: &mut Painter, i: usize, name: &str| {
+            q.text(name, r.cut_top(PART), style(13.0, 600, p.dim));
+            let c = r.cut_top(parts[i] as f32 * SETTING);
+            r.cut_top(8.0);
+            q.fill(c, 16.0, p.card);
+            for n in 1..parts[i] {
+                q.fill(rect(c.x + 16.0, c.y + n as f32 * SETTING - 0.5, c.w - 32.0, 1.0), 0.5, p.line);
             }
-            q.text(["Small", "Medium", "Large"][i], s, style(12.0, if on { 600 } else { 400 }, if on { p.text } else { p.dim }).center());
-            hits.push(Hit { at: s, radius: 14.0, act: Act::Size(i as u8) });
-        }
-        let c = r.cut_top(64.0);
-        label(q, c, "Position", if self.moving && self.cfg.lanes_on_tab && self.cfg.on_board { "Drag the strip and the gold column. Scroll on the column to spread its rows" } else if self.moving { "Drag the strip to where you want it" } else { "Shows the overlay with made-up numbers" }, p);
-        let b = rect(c.right() - 118.0, c.cy() - 17.0, 100.0, 34.0);
-        q.fill(b, 17.0, if self.moving { p.accent } else { p.track });
-        q.text(if self.moving { "Done" } else { "Move it" }, b, style(13.0, 600, if self.moving { p.on_accent } else { p.text }).center());
-        hits.push(Hit { at: b, radius: 17.0, act: Act::Place });
-        let b = rect(b.x - 84.0, b.y, 76.0, 34.0);
-        q.text("Reset", b, style(13.0, 500, p.dim).center());
-        hits.push(Hit { at: b, radius: 17.0, act: Act::Home });
-        r.cut_top(8.0);
-        q.text("Movement and Windows", r.cut_top(40.0), style(14.0, 600, p.dim));
-        for (i, (name, about, names)) in [("Style", "Playful things give way and spring back; calm ones just arrive", &["Playful", "Calm"][..]), ("Speed", "Windows\u{2019} \u{201C}Animation effects\u{201D} switches all of it off", &["Relaxed", "Normal", "Snappy"][..])].into_iter().enumerate() {
-            let c = r.cut_top(64.0);
-            r.cut_top(GAP);
-            label(q, c, name, about, p);
-            let w = 74.0 * names.len() as f32;
-            let on = if i == 0 { self.cfg.calm as usize } else { self.cfg.speed as usize };
-            segments(q, rect(c.right() - 16.0 - w, c.cy() - 17.0, w, 34.0), names, on, p, hits, |n| if i == 0 { Act::Calm(n == 1) } else { Act::Speed(n as u8) });
-        }
-        let c = r.cut_top(64.0);
-        r.cut_top(GAP);
-        label(q, c, "Show in Windows search", "Keeps an entry in the Start menu that opens this copy of the app", p);
-        toggle(q, c, self.cfg.start_menu, p);
-        hits.push(Hit { at: c, radius: 16.0, act: Act::StartMenu });
-        r.cut_top(2.0);
-        q.text("Tier list and live games", r.cut_top(40.0), style(14.0, 600, p.dim));
-        let kept = "Saved, and readable only by your Windows account";
-        let secrets = [
-            ("Group invite", self.has_invite, "The link that whoever runs your group\u{2019}s relay gave you", "Paste link", Act::DropInvite),
-            ("Riot API key", self.has_key, "Not needed with an invite. Free at developer.riotgames.com", "Paste key", Act::DropKey),
-        ];
-        for (name, have, about, paste, drop) in secrets {
-            let c = r.cut_top(64.0);
-            r.cut_top(GAP);
-            label(q, c, name, if have { kept } else { about }, p);
-            let b = rect(c.right() - 118.0, c.cy() - 17.0, 100.0, 34.0);
-            q.fill(b, 17.0, p.track);
-            q.text(if have { "Remove" } else { paste }, b, style(13.0, 600, p.text).center());
-            hits.push(Hit { at: b, radius: 17.0, act: if have { drop } else { Act::PasteKey } });
-        }
-        if !self.key_note.is_empty() {
-            q.text(self.key_note, r.cut_top(26.0), style(12.0, 400, p.warn));
-        }
-        let c = r.cut_top(64.0);
-        r.cut_top(GAP);
-        label(q, c, "Share match histories", "Pools the matches of players you look up with your group. Needs an invite", p);
-        toggle(q, c, self.cfg.share, p);
-        hits.push(Hit { at: c, radius: 16.0, act: Act::Share });
-        let c = r.cut_top(64.0);
-        r.cut_top(GAP);
-        label(q, c, "Gather matches", "Counts ranked games in the background. Only with a Riot key of your own", p);
-        toggle(q, c, self.cfg.collect, p);
-        hits.push(Hit { at: c, radius: 16.0, act: Act::Collect });
-        let c = r.cut_top(64.0);
-        r.cut_top(GAP);
-        let installed = update::installed();
-        let (about, button) = match (installed, &self.update) {
-            (false, _) => ("This copy stays as it is. Install it to get new versions by themselves".into(), Some(("Install", Act::Install))),
-            (_, update::Search::Ready(v)) => (format!("{v} is ready and starts by itself when you close the window"), Some(("Restart", Act::Renew))),
-            (_, update::Search::Looking) => ("Looking for a new version\u{2026}".into(), None),
-            (_, update::Search::Latest) => ("This is the newest version. New ones are installed by themselves".into(), Some(("Check again", Act::Update))),
-            (_, update::Search::NotYet) => ("New versions are installed by themselves".into(), Some(("Check now", Act::Update))),
-            (_, update::Search::Failed(t)) => (t.text().into(), Some(("Try again", Act::Update))),
+            c
         };
-        label(q, c, &format!("Version {}", update::version()), &about, p);
-        if let Some((name, act)) = button {
-            let b = rect(c.right() - 118.0, c.cy() - 17.0, 100.0, 34.0);
-            let quiet = act == Act::Update;
-            q.fill(b, 17.0, if quiet { p.track } else { p.accent });
-            q.text(name, b, style(13.0, 600, if quiet { p.text } else { p.on_accent }).center());
-            hits.push(Hit { at: b, radius: 17.0, act });
+        let cfg = &self.cfg;
+
+        let mut c = part(q, 0, "In game");
+        toggle(q, c.cut_top(SETTING), "Overlay", "Gold difference and objective timers", cfg.overlay, Act::Overlay, p, hits);
+        toggle(q, c.cut_top(SETTING), "CS per minute", "At the end of the overlay", cfg.cs, Act::Cs, p, hits);
+        let on = if !cfg.lanes_on_tab { 0 } else { 1 + cfg.on_board as usize };
+        let a = c.cut_top(SETTING);
+        setting(q, a, "Gold with Tab", "The difference of every lane", 330.0, p);
+        segments(q, rect(a.right() - 342.0, a.cy() - 15.0, 330.0, 30.0), &["Off", "Overlay", "Scoreboard"], on, p, hits, |i| Act::Lanes(i as u8));
+        let a = c.cut_top(SETTING);
+        setting(q, a, "Size", "", 210.0, p);
+        segments(q, rect(a.right() - 222.0, a.cy() - 15.0, 210.0, 30.0), &["Small", "Medium", "Large"], cfg.size as usize, p, hits, |i| Act::Size(i as u8));
+        let a = c.cut_top(SETTING);
+        let about = match (self.moving, on) {
+            (true, 2) => "Drag the overlay and the column. Scroll on the column to spread its rows",
+            (true, _) => "Drag the overlay to where you want it",
+            (false, 2) => "Of the overlay and the gold column",
+            _ => "",
+        };
+        setting(q, a, "Position", about, 166.0, p);
+        button(q, a, 0, if self.moving { "Done" } else { "Move" }, self.moving, Act::Place, p, hits);
+        button(q, a, 1, "Reset", false, Act::Home, p, hits);
+        toggle(q, c.cut_top(SETTING), "Players with Shift+Tab", "Both teams on top of the game", cfg.hotkey, Act::Hotkey, p, hits);
+        toggle(q, c.cut_top(SETTING), "Analysis after a game", "Opens once the match is in your history", cfg.after, Act::After, p, hits);
+
+        let mut c = part(q, 1, "App");
+        let a = c.cut_top(SETTING);
+        setting(q, a, "Movement", "", 390.0, p);
+        segments(q, rect(a.right() - 222.0, a.cy() - 15.0, 210.0, 30.0), &["Relaxed", "Normal", "Snappy"], cfg.speed as usize, p, hits, |i| Act::Speed(i as u8));
+        segments(q, rect(a.right() - 372.0, a.cy() - 15.0, 140.0, 30.0), &["Playful", "Calm"], cfg.calm as usize, p, hits, |i| Act::Calm(i == 1));
+        toggle(q, c.cut_top(SETTING), "Show in Windows search", "", cfg.start_menu, Act::StartMenu, p, hits);
+
+        let mut c = part(q, 2, "Tier list and live games");
+        let have: Vec<_> = [("Group invite", self.has_invite, Act::DropInvite), ("Riot API key", self.has_key, Act::DropKey)].into_iter().filter(|x| x.1).collect();
+        if have.is_empty() {
+            let a = c.cut_top(SETTING);
+            setting(q, a, "Not connected", "Copy the invite link of your group or a Riot API key, then", 80.0, p);
+            button(q, a, 0, "Paste", true, Act::PasteKey, p, hits);
         }
-        r.cut_top(12.0);
-        q.text("The overlay needs League\u{2019}s window mode set to Borderless or Windowed.", r.cut_top(22.0), style(12.0, 400, p.faint));
+        let last = have.len();
+        for (i, (name, _, drop)) in have.into_iter().enumerate() {
+            let a = c.cut_top(SETTING);
+            setting(q, a, name, "Saved for your Windows account only", 166.0, p);
+            button(q, a, 0, "Remove", false, drop, p, hits);
+            // Another invite, or a key as well.
+            if i + 1 == last {
+                button(q, a, 1, "Paste", false, Act::PasteKey, p, hits);
+            }
+        }
+        if self.has_invite {
+            toggle(q, c.cut_top(SETTING), "Share match histories", "Pools the matches of players you look up with your group", cfg.share, Act::Share, p, hits);
+        }
+        if self.has_key {
+            toggle(q, c.cut_top(SETTING), "Gather matches", "Counts ranked games in the background for the tier list", cfg.collect, Act::Collect, p, hits);
+        }
+
+        let c = part(q, 3, "About");
+        let (about, act) = match (update::installed(), &self.update) {
+            (false, _) => ("This copy stays as it is. Install it to get updates".into(), Some(("Install", Act::Install))),
+            (_, update::Search::Ready(v)) => (format!("{v} starts when you close the window"), Some(("Restart", Act::Renew))),
+            (_, update::Search::Looking) => ("Looking for a new version\u{2026}".into(), None),
+            (_, update::Search::Latest) => ("The newest. Updates install themselves".into(), Some(("Check", Act::Update))),
+            (_, update::Search::NotYet) => ("Updates install themselves".into(), Some(("Check", Act::Update))),
+            (_, update::Search::Failed(t)) => (t.text().to_string(), Some(("Try again", Act::Update))),
+        };
+        setting(q, c, &format!("Version {}", update::version()), &about, 190.0, p);
+        if let Some((name, act)) = act {
+            button(q, c, 0, name, act != Act::Update, act, p, hits);
+        }
+        let b = rect(c.right() - 198.0, c.cy() - 15.0, 100.0, 30.0);
+        q.fill(b, 15.0, p.track);
+        q.text("Patch notes", b, style(12.0, 600, p.text).center());
+        hits.push(Hit { at: b, radius: 15.0, act: Act::Notes });
+
+        if !self.key_note.is_empty() {
+            q.text(self.key_note, r.cut_top(24.0), style(12.0, 400, p.warn));
+        }
+        q.text("The overlay needs League\u{2019}s window mode set to Borderless or Windowed.", r.cut_top(24.0), style(12.0, 400, p.dim));
         let legal = "Ambush.GG isn\u{2019}t endorsed by Riot Games and doesn\u{2019}t reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";
         q.text(legal, r.cut_top(60.0), smooth_compose::TextStyle { wrap: true, ..style(11.0, 400, p.faint) });
     }
 }
 
-fn toggle(q: &mut Painter, c: Rect, on: bool, p: &Palette) {
-    let s = rect(c.right() - 60.0, c.cy() - 12.0, 42.0, 24.0);
-    q.fill(s, 12.0, if on { p.accent } else { p.track });
-    q.circle(if on { s.right() - 12.0 } else { s.x + 12.0 }, s.cy(), 8.0, if on { p.on_accent } else { p.dim });
+/// The name of a setting, with a few words next to it. `keep`: the room its control takes.
+fn setting(q: &mut Painter, row: Rect, name: &str, about: &str, keep: f32, p: &Palette) {
+    let mut t = rect(row.x + 16.0, row.y, row.w - 16.0 - keep - 24.0, row.h);
+    let w = q.measure(name, 13.0, 500).ceil() + 12.0;
+    q.text(name, t.cut_left(w), style(13.0, 500, p.text));
+    q.text(about, t, style(12.0, 400, p.dim));
 }
-
-fn label(q: &mut Painter, c: Rect, a: &str, b: &str, p: &Palette) {
-    q.fill(c, 16.0, p.card);
-    let t = rect(c.x + 18.0, c.y, c.w - 260.0, c.h);
-    if b.is_empty() {
-        q.text(a, t, style(14.0, 500, p.text));
-    } else {
-        q.text(a, rect(t.x, c.y + 11.0, t.w, 22.0), style(14.0, 500, p.text));
-        q.text(b, rect(t.x, c.y + 32.0, t.w + 160.0, 20.0), style(12.0, 400, p.dim));
-    }
+#[allow(clippy::too_many_arguments)]
+fn toggle(q: &mut Painter, row: Rect, name: &str, about: &str, on: bool, act: Act, p: &Palette, hits: &mut Vec<Hit>) {
+    setting(q, row, name, about, 42.0, p);
+    let s = rect(row.right() - 52.0, row.cy() - 11.0, 38.0, 22.0);
+    q.fill(s, 11.0, if on { p.accent } else { p.track });
+    q.circle(if on { s.right() - 11.0 } else { s.x + 11.0 }, s.cy(), 7.0, if on { p.on_accent } else { p.dim });
+    hits.push(Hit { at: row.inset(4.0, 3.0), radius: 12.0, act });
+}
+/// A button at the end of a row; `n` counts from the right.
+#[allow(clippy::too_many_arguments)]
+fn button(q: &mut Painter, row: Rect, n: usize, name: &str, strong: bool, act: Act, p: &Palette, hits: &mut Vec<Hit>) {
+    let b = rect(row.right() - 90.0 - n as f32 * 84.0, row.cy() - 15.0, 78.0, 30.0);
+    q.fill(b, 15.0, if strong { p.accent } else { p.track });
+    q.text(name, b, style(12.0, 600, if strong { p.on_accent } else { p.text }).center());
+    hits.push(Hit { at: b, radius: 15.0, act });
 }
 
 pub fn empty(q: &mut Painter, a: Rect, icon: char, title: &str, text: &str, p: &Palette) {
@@ -738,7 +777,12 @@ fn form(q: &mut Painter, a: Rect, m: &[&Match], p: &Palette) {
         q.fill(rect(r.x + i as f32 * step, a.bottom() - 16.0, (step - 2.0).max(2.0), 5.0), 2.5, if m.win { p.good } else { p.bad.alpha(0.6) });
     }
 }
-fn seat(q: &mut Painter, c: Rect, s: &Seat, left: bool, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+/// The champion somebody plays, and the level of their account once it is known.
+pub fn played(champ: &str, level: u32) -> String {
+    if level > 0 { format!("{champ}  \u{00B7}  Level {level}") } else { champ.into() }
+}
+#[allow(clippy::too_many_arguments)]
+fn seat(q: &mut Painter, c: Rect, s: &Seat, level: u32, left: bool, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
     q.fill(c, 16.0, if s.me { p.accent.alpha(0.12) } else { p.card });
     let mut r = c.inset(12.0, 9.0);
     r.h = 40.0;
@@ -750,7 +794,7 @@ fn seat(q: &mut Painter, c: Rect, s: &Seat, left: bool, p: &Palette, pics: &mut 
     let mut nums = if left { r.cut_right(92.0) } else { r.cut_left(92.0) };
     let mut r2 = r;
     q.text(&s.name, r2.cut_top(20.0), t(style(13.0, 600, p.text)));
-    q.text(&format!("{}  \u{00B7}  Lv {}", s.champ_name, s.level), r2, t(style(12.0, 400, p.dim)));
+    q.text(&played(&s.champ_name, level), r2, t(style(12.0, 400, p.dim)));
     let (k, d, a) = s.kda;
     q.text(&format!("{k} / {d} / {a}"), nums.cut_top(20.0), o(style(13.0, 600, p.text)));
     q.text(&format!("{} CS  \u{00B7}  {}", s.cs, thousands(s.gold as i64)), nums, o(style(12.0, 400, p.dim)));

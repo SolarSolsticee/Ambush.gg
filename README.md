@@ -27,10 +27,10 @@ The first start puts *Ambush.GG* into the Start menu, so Windows search finds it
 | | *Live game* on any profile does the same for that player. Players who hide their name stay hidden. |
 | **Champions** | Every champion, with its usual roles, win rate and games. Type to find one (Enter opens the first), or choose a role. A champion's page shows each role it is played in; click one for the runes, spells, items and matchups there. |
 | **Tier list** | Win, pick and ban rates that Ambush.GG counts itself. Needs an invite or a Riot key, see below. Click a champion for runes, spells, items and matchups. |
-| **Live game** | In champion select: how to build your pick, and *Use* puts the runes into the client (only the page named Ambush.GG is ever replaced). In a match: both teams, lane by lane, with recent form. |
-| **Overlay** | Shows by itself during a game. Hold Tab for the gold difference of every lane, below the strip or on the game's own scoreboard. *Settings → Move it* to place both. Shift+Tab opens both teams on top of the game, to look anybody up. When the match is over, its analysis opens by itself. |
+| **Live game** | In champion select: how to build your pick, and *Use* puts the runes into the client (only the page named Ambush.GG is ever replaced). In a match: both teams, lane by lane, with recent form and who is off their usual role or champion. |
+| **Overlay** | Shows by itself during a game. Hold Tab for the gold difference of every lane, below the strip or on the game's own scoreboard. *Settings → Move* to place both. Shift+Tab opens both teams on top of the game, to look anybody up. When the match is over, its analysis opens by itself. |
 
-Keys: `Ctrl+L` search, `Ctrl+1` to `Ctrl+6` pages, `F5` refresh, `Esc` back from a match.
+Keys: `Ctrl+L` search, `Ctrl+1` to `Ctrl+6` pages, `F5` refresh, `Esc` back. *Settings → Patch notes* lists what changed in every version.
 
 League has to run in **Borderless** or **Windowed** mode, because nothing can lie on top of exclusive fullscreen.
 

@@ -1,7 +1,7 @@
 //! What can be read out of the numbers: a match taken apart, how a champion is played, and two players side by side.
 use crate::data::{self, Detail, Kind, Line, Match, Pic, Profile, Purses, Usual, What};
 use crate::live::{clock, signed, thousands};
-use crate::look::{style, Aligned, Pics};
+use crate::look::{role_icon, style, Aligned, Pics};
 use crate::pages::{empty, rank_name, ratio, Act, Hit, Look, State};
 use crate::tiers::{fair, Count, Record};
 use crate::views::{back_button, rate_colour, tier_colour, Opened, ROLE_NAMES};
@@ -62,33 +62,70 @@ pub fn badge(q: &mut Painter, a: Rect, m: &Mark, p: &Palette) {
     }
 }
 
-/// What stands out about somebody, for the people in a running game. Friendly on purpose.
-pub fn notes(d: &Profile, champ: i32) -> Vec<(String, bool)> {
+/// How a note about somebody is meant.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tone {
+    Plain,
+    /// They are at home here.
+    Sure,
+    /// This is not what they usually do.
+    Odd,
+}
+/// What stands out about somebody, for the people in a running game: how used they are to their role
+/// and champion comes first. `role`: where they play now, if that is known.
+pub fn notes(d: &Profile, champ: i32, role: Option<usize>) -> Vec<(String, Tone)> {
+    use Tone::*;
     let m: Vec<Match> = d.matches.iter().flatten().filter(|m| !m.remake).cloned().collect();
     let mut v = vec![];
-    if !m.is_empty() {
-        let u = Usual::of(&m);
-        v.push((format!("{}W {}L", u.wins, u.games - u.wins), false));
-        let on = m.iter().filter(|m| m.champ == champ).count();
-        if on > 0 {
-            v.push((format!("{on} lately on this"), on >= 5));
-        } else if champ > 0 {
-            v.push(("Not on this lately".into(), false));
-        }
-        let s = data::streak(&m);
-        if s >= 3 {
-            v.push((format!("{s} wins in a row"), true));
+    let placed: Vec<&Match> = m.iter().filter(|m| m.role.is_some()).collect();
+    if let Some(now) = role.filter(|_| placed.len() >= 6) {
+        let mut n = [0usize; 5];
+        placed.iter().for_each(|m| n[m.role.unwrap_or(0) as usize % 5] += 1);
+        let main = (0..5).max_by_key(|r| (n[*r], *r == now)).unwrap_or(0);
+        if main == now {
+            v.push(("Main role".into(), Sure));
+        } else if n[now] * 6 <= placed.len() {
+            v.push((format!("Off-role, usually {}", ROLE_NAMES[main]), Odd));
+        } else {
+            v.push(("Second role".into(), Plain));
         }
     }
-    if let Some((level, _)) = d.mastery.get(&champ).filter(|m| m.0 >= 10) {
-        v.push((format!("Mastery {level}"), *level >= 25));
+    // Among the games of the same kind, because everybody plays everything in ARAM.
+    let kind: Vec<&Match> = if role.is_some() { placed } else { m.iter().collect() };
+    let of = |c: i32| kind.iter().filter(|m| m.champ == c).count();
+    let most = kind.iter().map(|m| m.champ).max_by_key(|c| of(*c)).unwrap_or(0);
+    let trick = role.is_some() && kind.len() >= 8 && of(most) * 10 >= kind.len() * 6;
+    let mastery = d.mastery.get(&champ).copied().unwrap_or_default();
+    if champ > 0 {
+        if trick && most == champ {
+            v.push(("One-trick".into(), Sure));
+        } else if trick {
+            v.push(("Off their one-trick".into(), Odd));
+        }
+        // Without any mastery at all, the client simply did not tell.
+        if of(champ) == 0 && !d.mastery.is_empty() && mastery.1 < 5000 {
+            v.push(("New to this champion".into(), Odd));
+        } else if of(champ) > 0 && !(trick && most == champ) {
+            v.push((format!("{} lately on this", of(champ)), if of(champ) >= 5 { Sure } else { Plain }));
+        }
+    }
+    if !m.is_empty() {
+        let u = Usual::of(&m);
+        v.push((format!("{}W {}L", u.wins, u.games - u.wins), Plain));
+        let s = data::streak(&m);
+        if s >= 3 {
+            v.push((format!("{s} wins in a row"), Sure));
+        }
+    }
+    if mastery.0 >= 10 {
+        v.push((format!("Mastery {}", mastery.0), if mastery.0 >= 25 { Sure } else { Plain }));
     }
     v
 }
 /// One line of them, as many as fit.
-pub fn notes_line(q: &mut Painter, a: Rect, d: &Profile, champ: i32, left: bool, p: &Palette) {
+pub fn notes_line(q: &mut Painter, a: Rect, d: &Profile, champ: i32, role: Option<usize>, left: bool, p: &Palette) {
     let mut a = a;
-    for (i, (s, strong)) in notes(d, champ).into_iter().enumerate() {
+    for (i, (s, tone)) in notes(d, champ, role).into_iter().enumerate() {
         let w = q.measure(&s, 11.0, 500).ceil() + 2.0;
         let gap = if i > 0 { 14.0 } else { 0.0 };
         if w + gap > a.w {
@@ -99,7 +136,7 @@ pub fn notes_line(q: &mut Painter, a: Rect, d: &Profile, champ: i32, left: bool,
             q.circle(g.cx(), g.cy(), 1.5, p.faint);
         }
         let t = if left { a.cut_left(w) } else { a.cut_right(w) };
-        q.text(&s, t, style(11.0, 500, if strong { p.accent } else { p.dim }));
+        q.text(&s, t, style(11.0, 500, match tone { Tone::Plain => p.dim, Tone::Sure => p.accent, Tone::Odd => p.warn }));
     }
 }
 
@@ -108,6 +145,34 @@ fn percent(v: f32) -> String {
 }
 fn card_title(q: &mut Painter, r: &mut Rect, s: &str, p: &Palette) {
     q.text(s, r.cut_top(26.0), style(13.0, 600, p.dim));
+}
+
+/// Two lines of a match next to each other, for the part that opens below them.
+pub const FACING: f32 = 9.0 * 30.0 + 62.0;
+pub fn facing(q: &mut Painter, a: Rect, sides: [&data::Side; 2], l: [&Line; 2], p: &Palette, hits: &mut Vec<Hit>) {
+    q.fill(a, 18.0, p.card);
+    let mut c = a.inset(18.0, 10.0);
+    let whole: fn(f32) -> String = |v| thousands(v as i64);
+    let few: fn(f32) -> String = |v| format!("{v:.0}");
+    let of = |f: fn(&Line) -> u32| (f(l[0]) as f32, f(l[1]) as f32);
+    let (dmg, taken, gold, cs, vis, wards, obj) = (of(|l| l.damage), of(|l| l.taken), of(|l| l.gold), of(|l| l.cs), of(|l| l.vision), of(|l| l.wards.0), of(|l| l.objectives));
+    duel(q, &mut c, &[
+        ("Score", l[0].score, l[1].score, |v| format!("{v:.1}"), false),
+        ("Part in kills", sides[0].part(l[0]), sides[1].part(l[1]), percent, false),
+        ("Damage", dmg.0, dmg.1, whole, false),
+        ("Damage taken", taken.0, taken.1, whole, false),
+        ("Gold", gold.0, gold.1, whole, false),
+        ("CS", cs.0, cs.1, few, false),
+        ("Vision", vis.0, vis.1, few, false),
+        ("Wards placed", wards.0, wards.1, few, false),
+        ("To objectives", obj.0, obj.1, whole, false),
+    ], p);
+    c.cut_top(8.0);
+    for (l, b) in l.into_iter().zip([rect(c.x, c.y, 112.0, 32.0), rect(c.right() - 112.0, c.y, 112.0, 32.0)]) {
+        q.fill(b, 16.0, p.track);
+        q.text("Full analysis", b, style(12.0, 600, p.text).center());
+        hits.push(Hit { at: b, radius: 16.0, act: Act::Seat(l.seat) });
+    }
 }
 
 /// What two people are measured by: name, value, how it is written, and whether less is better.
@@ -149,13 +214,17 @@ impl State {
         // Whom to look at.
         let mut pick = r.cut_top(56.0);
         pick.h = 44.0;
-        for (i, s) in d.sides.iter().enumerate() {
-            if i > 0 {
-                pick.cut_left(14.0);
+        // Opponents stand next to each other here too, the own team on the left of every pair.
+        let first = mine(d, &o.of).and_then(|m| d.sides.iter().position(|s| s.lines.iter().any(|l| l.seat == m.seat))).unwrap_or(0);
+        let most = d.sides.iter().map(|s| s.lines.len()).max().unwrap_or(1).max(1);
+        for (i, pair) in pick.columns(most, 8.0).into_iter().enumerate() {
+            let pair = pair.center(114.0, pick.h);
+            if d.lanes() {
+                role_icon(q, i, pair, 18.0, p);
             }
-            for l in &s.lines {
-                let a = pick.cut_left(44.0);
-                let a = rect(a.x, a.y + 2.0, 38.0, 38.0);
+            for (n, s) in d.sides.iter().enumerate() {
+                let Some(l) = s.lines.get(i) else { continue };
+                let a = rect(if n == first { pair.x } else { pair.right() - 38.0 }, pair.y + 2.0, 38.0, 38.0);
                 if l.seat == o.seat {
                     q.fill(a.inset(-3.0, -3.0), 15.0, p.accent);
                 }
@@ -672,9 +741,29 @@ mod tests {
     fn notes_only_say_what_is_known() {
         let m = |id: i64, champ, win| Match { id, champ, win, seconds: 1800, queue_id: 420, ..Default::default() };
         let d = Profile { matches: Some(vec![m(9, 1, true), m(8, 1, true), m(7, 2, true), m(6, 2, false)]), mastery: [(2, (30, 1))].into(), ..Default::default() };
-        let say = |c| notes(&d, c).into_iter().map(|n| n.0).collect::<Vec<_>>().join("|");
-        assert_eq!(say(2), "3W 1L|2 lately on this|3 wins in a row|Mastery 30");
-        assert_eq!(say(5), "3W 1L|Not on this lately|3 wins in a row");
-        assert!(notes(&Profile::default(), 1).is_empty());
+        let say = |c| notes(&d, c, None).into_iter().map(|n| n.0).collect::<Vec<_>>().join("|");
+        assert_eq!(say(2), "2 lately on this|3W 1L|3 wins in a row|Mastery 30");
+        assert_eq!(say(5), "New to this champion|3W 1L|3 wins in a row");
+        assert!(notes(&Profile::default(), 1, Some(1)).is_empty());
+        // Without any mastery the client did not tell, so nobody is called new.
+        let quiet = Profile { mastery: Default::default(), ..d.clone() };
+        assert!(notes(&quiet, 5, None).iter().all(|n| n.1 != Tone::Odd));
+    }
+    #[test]
+    fn habits_come_from_games_with_roles() {
+        // Ten games: eight mid on champion 1, one top and one support on others. ARAM says nothing.
+        let m = |id: i64, champ, role| Match { id, champ, role, seconds: 1800, queue_id: 420, ..Default::default() };
+        let mut v: Vec<Match> = (0..8).map(|i| m(i, 1, Some(2))).collect();
+        v.extend([m(8, 2, Some(0)), m(9, 3, Some(4))]);
+        v.extend((10..20).map(|i| m(i, 50 + i as i32, None)));
+        let d = Profile { matches: Some(v), mastery: [(1, (9, 90_000)), (2, (5, 20_000))].into(), ..Default::default() };
+        let first = |c, r| notes(&d, c, r).into_iter().take(2).collect::<Vec<_>>();
+        assert_eq!(first(1, Some(2)), [("Main role".to_string(), Tone::Sure), ("One-trick".into(), Tone::Sure)]);
+        assert_eq!(first(2, Some(0)), [("Off-role, usually Mid".to_string(), Tone::Odd), ("Off their one-trick".into(), Tone::Odd)]);
+        // Where the role is not known, nothing is said about it.
+        assert_eq!(first(2, None)[0].0, "1 lately on this");
+        // And six games are the least to go by.
+        let few = Profile { matches: Some((0..5).map(|i| m(i, 1, Some(2))).collect()), ..Default::default() };
+        assert!(notes(&few, 1, Some(0)).iter().all(|n| !n.0.contains("role")));
     }
 }

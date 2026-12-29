@@ -145,6 +145,7 @@ pub struct Playing {
     pub name: String,
     pub champ: i32,
     pub me: bool,
+    pub smite: bool,
     /// Outer: not known yet. Inner: unranked.
     pub rank: Option<Option<Queue>>,
     puuid: String,
@@ -152,10 +153,28 @@ pub struct Playing {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Board {
     pub mode: &'static str,
+    /// Everybody has a role, and the teams are in the order of the roles.
+    pub lanes: bool,
     /// Milliseconds since 1970; 0 while it still loads.
     pub since: i64,
     pub sides: Vec<Vec<Playing>>,
     pub bans: Vec<Vec<i32>>,
+    ranked_roles: bool,
+}
+impl Board {
+    /// Put opponents next to each other. Riot tells nothing about roles while a game runs.
+    pub fn arrange(&mut self, t: &crate::tiers::Tiers) {
+        if !self.ranked_roles || self.sides.len() != 2 {
+            return;
+        }
+        let all: Vec<_> = self.sides.iter().filter_map(|s| t.places(&s.iter().map(|p| (p.champ, p.smite)).collect::<Vec<_>>())).collect();
+        if all.len() == 2 {
+            for (s, order) in self.sides.iter_mut().zip(all) {
+                *s = order.iter().map(|i| s[*i].clone()).collect();
+            }
+            self.lanes = true;
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -179,6 +198,10 @@ struct Someone {
     riot_id: Option<String>,
     champion_id: i32,
     team_id: u32,
+    #[serde(rename = "spell1Id")]
+    spell1: u32,
+    #[serde(rename = "spell2Id")]
+    spell2: u32,
 }
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -196,6 +219,8 @@ fn board(a: Active, of: &str) -> Board {
     teams.sort_by_key(|t| Some(*t) != mine);
     Board {
         mode: queue_name(a.game_queue_config_id, &a.game_mode).unwrap_or("In a game"),
+        lanes: false,
+        ranked_roles: crate::data::has_roles(a.game_queue_config_id),
         since: a.game_start_time,
         bans: teams.iter().map(|t| a.banned_champions.iter().filter(|b| b.team_id == *t && b.champion_id > 0).map(|b| b.champion_id).collect()).collect(),
         sides: teams
@@ -207,7 +232,7 @@ fn board(a: Active, of: &str) -> Board {
                         let puuid = p.puuid.clone().unwrap_or_default();
                         // Whoever hides stays hidden: no name, and no rank that could give them away.
                         let name = p.riot_id.clone().filter(|n| n.contains('#')).unwrap_or_default();
-                        Playing { champ: p.champion_id, me: !puuid.is_empty() && puuid == of, rank: if name.is_empty() || puuid.is_empty() { Some(None) } else { None }, name, puuid }
+                        Playing { champ: p.champion_id, me: !puuid.is_empty() && puuid == of, smite: [p.spell1, p.spell2].contains(&crate::data::SMITE), rank: if name.is_empty() || puuid.is_empty() { Some(None) } else { None }, name, puuid }
                     })
                     .collect()
             })

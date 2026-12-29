@@ -4,6 +4,7 @@ mod data;
 mod http;
 mod insight;
 mod live;
+mod notes;
 mod look;
 mod overlay;
 mod pages;
@@ -422,7 +423,7 @@ impl App {
                 overlay,
                 board,
                 work,
-                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default(), me: None, from: None },
+                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, notes: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default(), me: None, from: None, renewing: false, renew_note: "" },
                 pics: Pics::default(),
                 palette,
                 motion,
@@ -894,13 +895,22 @@ impl App {
             Act::Open(id) => {
                 let Look::Done(p) = &self.st.look else { return };
                 let Some(m) = p.matches.iter().flatten().find(|m| m.id == id) else { return };
-                self.st.opened = Some(views::Opened { of: m.clone(), data: None, story: None, part: 0, seat: 0 });
+                self.st.opened = Some(views::Opened { of: m.clone(), data: None, story: None, part: 0, seat: 0, wide: None });
                 self.st.field.focus = false;
                 self.kept = self.scroll;
                 self.work.detail(id);
                 self.fresh();
             }
             Act::Back => self.back(),
+            Act::Reload => self.reload(),
+            Act::Expand(i) => {
+                if let Some(o) = &mut self.st.opened {
+                    o.wide = if o.wide == Some(i) { None } else { Some(i) };
+                    self.settle();
+                    self.paint_page();
+                    self.scroll_to(self.scroll, true);
+                }
+            }
             Act::Part(n) => self.turn(|o| o.part = n),
             Act::Seat(n) => self.turn(|o| (o.part, o.seat) = (1, n)),
             Act::Champ(c, role) => {
@@ -947,6 +957,11 @@ impl App {
             Act::Role(r) => {
                 self.change(|s| s.role = r);
                 self.scroll_to(0.0, true);
+            }
+            Act::Notes => {
+                self.kept = self.scroll;
+                self.st.notes = true;
+                self.fresh();
             }
             Act::Update => {
                 self.work.look_for_update(update::Nudge::Asked);
@@ -1047,6 +1062,9 @@ impl App {
     }
     /// Through the tabs: a new start, so nothing to go back to.
     fn go(&mut self, p: Page) {
+        if self.st.notes && p == self.st.page {
+            return self.back();
+        }
         if p != self.st.page {
             self.forget();
             self.open(p);
@@ -1058,10 +1076,12 @@ impl App {
         self.name_trail();
         self.work.unwatch();
         self.st.page = t.page;
+        self.st.notes = false;
         (self.st.build, self.st.rune_note) = (t.build, "");
         (self.st.field.focus, self.st.find.focus) = (false, false);
         if let Some(s) = t.shown {
             self.asked += 1;
+            (self.st.renewing, self.st.renew_note) = (false, "");
             self.st.field.set(&s.field);
             (self.st.look, self.st.opened, self.st.versus, self.st.marks, self.st.champs) = (s.look, s.opened, s.versus, s.marks, s.champs);
             // Ask again for whatever had not arrived.
@@ -1085,7 +1105,7 @@ impl App {
         self.scout();
     }
     fn can_go_back(&self) -> bool {
-        self.st.watched.is_some() || self.st.built() || self.st.page == Page::Players && (self.st.opened.is_some() || self.st.versus.is_some() || !self.trail.is_empty())
+        self.st.watched.is_some() || self.st.built() || self.st.notes || self.st.page == Page::Players && (self.st.opened.is_some() || self.st.versus.is_some() || !self.trail.is_empty())
     }
     fn back(&mut self) {
         // One champion that was opened from another page.
@@ -1093,7 +1113,7 @@ impl App {
             return self.retrace();
         }
         let build = self.st.built() && self.st.build.take().is_some();
-        if self.unwatch() || build || self.st.page == Page::Players && (self.st.opened.take().is_some() || self.st.versus.take().is_some()) {
+        if std::mem::take(&mut self.st.notes) || self.unwatch() || build || self.st.page == Page::Players && (self.st.opened.take().is_some() || self.st.versus.take().is_some()) {
             self.fresh_at(self.kept);
         } else if self.can_go_back() {
             self.retrace();
@@ -1156,6 +1176,7 @@ impl App {
         }
         self.unwatch();
         self.st.page = p;
+        self.st.notes = false;
         (self.st.build, self.st.rune_note) = (None, "");
         // Nothing found yet: whoever comes here wants to type.
         self.st.field.focus |= p == Page::Players && matches!(self.st.look, Look::Idle);
@@ -1169,6 +1190,17 @@ impl App {
         self.fresh();
         self.follow_friends();
         self.scout();
+    }
+    /// Read the profile on screen once more, while it stays there.
+    fn reload(&mut self) {
+        let Look::Done(p) = &self.st.look else { return };
+        if !self.st.renewing {
+            self.asked += 1;
+            self.work.lookup(self.asked, format!("{}#{}", p.name, p.tag));
+            (self.st.renewing, self.st.renew_note) = (true, "");
+            self.pics.retry();
+            self.paint_page();
+        }
     }
     fn search(&mut self, q: String) {
         let q = q.trim().to_string();
@@ -1185,6 +1217,7 @@ impl App {
         self.st.field.focus = false;
         self.st.opened = None;
         self.st.versus = None;
+        (self.st.renewing, self.st.renew_note) = (false, "");
         self.st.marks.clear();
         self.unwatch();
         self.asked += 1;
@@ -1321,7 +1354,7 @@ impl App {
         }
         self.search(String::new());
         self.work.detail(m.id);
-        self.st.opened = Some(views::Opened { of: m, data: None, story: None, part: 1, seat: 0 });
+        self.st.opened = Some(views::Opened { of: m, data: None, story: None, part: 1, seat: 0, wide: None });
         self.kept = 0.0;
         self.later.push(Later::Peek(self.hwnd));
         let shown = self.visible;
@@ -1354,6 +1387,18 @@ impl App {
                 News::Names(n) => {
                     self.st.names = n;
                     self.pics.retry();
+                    page = true;
+                }
+                News::Profile(id, r) if id == self.asked && std::mem::take(&mut self.st.renewing) => {
+                    match r {
+                        Ok(p) => {
+                            // Only what is new needs a score.
+                            self.work.mark(p.matches.iter().flatten().filter(|m| !self.st.marks.contains_key(&m.id)).cloned().collect());
+                            self.st.look = Look::Done(p);
+                        }
+                        Err(LookupError::NoClient) => self.st.renew_note = "League isn\u{2019}t open",
+                        Err(_) => self.st.renew_note = "Could not be read again",
+                    }
                     page = true;
                 }
                 News::Profile(id, r) if id == self.asked => {
@@ -1429,7 +1474,10 @@ impl App {
                 News::Watch(id, b) => {
                     if let Some(w) = self.st.watched.as_mut().filter(|w| w.id == id) {
                         let first = w.data.is_none();
-                        w.data = Some(b);
+                        w.data = Some(b.map(|mut b| {
+                            b.arrange(&self.st.tiers);
+                            b
+                        }));
                         whole |= first && w.on == self.st.page;
                         page |= w.on == self.st.page;
                     }
@@ -1613,9 +1661,8 @@ impl App {
             VK_NEXT => return self.scroll_to(self.scroll + page, true),
             VK_PRIOR => return self.scroll_to(self.scroll - page, true),
             VK_F5 => {
-                if let Look::Done(p) = &self.st.look {
-                    let n = format!("{}#{}", p.name, p.tag);
-                    self.search(n);
+                if self.st.page == Page::Players {
+                    self.reload();
                 }
                 return;
             }

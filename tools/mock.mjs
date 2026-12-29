@@ -13,7 +13,15 @@ const AUTH = "Basic " + Buffer.from("riot:" + PASS).toString("base64");
 
 const people = { "Demo Player#NA1": "0a1b2c3d-1111-2222-3333-444455556666", "Níght Öwl#777": "p-2", "Zed Main#102": "p-3", "Jinx Main#103": "p-4", "Garen Main#100": "p-5" };
 const champs = [103, 64, 222, 412, 86, 157, 238];
-const history = (puuid) => ({
+// Seat (1 top … 5 support) and champion somebody nearly always plays: at home, off their one-trick, off-role.
+const habits = { "p-5": [1, 86], "p-3": [3, 157], "p-4": [5, 412] };
+const history = (puuid) => habits[puuid] ? habitual(puuid) : usual(puuid);
+const habitual = (puuid) => {
+  const h = usual(puuid), [seat, champ] = habits[puuid];
+  h.games.games.forEach((g, i) => { g.participants[0].participantId = g.participantIdentities[0].participantId = seat; if (i % 7) g.participants[0].championId = champ; });
+  return h;
+};
+const usual = (puuid) => ({
   games: {
     games: (over && Date.now() - over > 5000 ? [-1] : []).concat(Array.from({ length: 20 }, (_, i) => i)).map((n) => [n, Math.max(n, 0)]).map(([n, i]) => ({
       gameId: 9000 + n, gameCreation: Date.now() - (i * 5 + 1) * 3600e3, gameDuration: i === 4 ? 180 : 1500 + ((i * 137) % 900),
@@ -126,7 +134,7 @@ function riot(url, q) {
   if (p.includes("/accounts/by-riot-id/Riverwalker/")) return { puuid: "live3" };
   if (p.includes("/accounts/by-riot-id/")) return { puuid: "idle" };
   if (p.endsWith("/by-summoner/live3")) return { gameQueueConfigId: 420, gameMode: "CLASSIC", gameStartTime: Date.now() - 17 * 60e3,
-    participants: [1, 2, 22, 103, 25, 122, 254, 238, 51, 117].map((championId, i) => ({ championId, teamId: i < 5 ? 100 : 200, puuid: i === 7 ? null : "live" + i, riotId: i === 7 ? null : ["Night Owl", "Tall Order", "Small Wave", "Riverwalker", "Warded", "Long Lane", "Pathing", "", "A Very Long Player Name", "Peel"][i] + "#NA1" })),
+    participants: [1, 2, 22, 103, 25, 122, 254, 238, 51, 117].map((championId, i) => ({ championId, teamId: i < 5 ? 100 : 200, spell1Id: 4, spell2Id: [1, 6].includes(i) ? 11 : 14, puuid: i === 7 ? null : "live" + i, riotId: i === 7 ? null : ["Night Owl", "Tall Order", "Small Wave", "Riverwalker", "Warded", "Long Lane", "Pathing", "", "A Very Long Player Name", "Peel"][i] + "#NA1" })),
     bannedChampions: [84, 157, 11, 555, 53, 86, 24, -1, 266, 54].map((championId, i) => ({ championId, teamId: i < 5 ? 100 : 200 })) };
   if (p.includes("/entries/by-puuid/live4")) return [];
   if (p.includes("/entries/by-puuid/")) { const i = Number(p.slice(-1)); return [{ queueType: "RANKED_FLEX_SR", tier: "IRON", rank: "IV", wins: 1, losses: 1 }, { queueType: "RANKED_SOLO_5x5", tier: tiers[i % 5], rank: "III", leaguePoints: 11 * i, wins: 60 + i * 9, losses: 58 }]; }

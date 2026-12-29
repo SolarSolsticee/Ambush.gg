@@ -224,6 +224,38 @@ impl Tiers {
         let most = v.first().map_or(0, |c| c.games);
         v.into_iter().filter(|c| c.games * 20 >= most).map(|c| c.role).collect()
     }
+    /// Who of a team plays where: for every role the number of the player. From where the champions are
+    /// usually played, and who brought Smite. Nothing while too little is known.
+    pub fn places(&self, team: &[(i32, bool)]) -> Option<[usize; 5]> {
+        if team.len() != 5 || self.matches < 50 {
+            return None;
+        }
+        let fits = |who: usize, role: usize| {
+            let (champ, smite) = team[who];
+            let all: u32 = self.counts.iter().filter(|c| c.champ == champ).map(|c| c.games).sum();
+            let here = self.counts.iter().find(|c| c.champ == champ && c.role as usize == role).map_or(0, |c| c.games);
+            ((here as f32 + 0.5) / (all as f32 + 2.5)).ln() + if (role == 1) == smite { 0.0 } else { -6.0 }
+        };
+        let mut best = (f32::MIN, [0; 5]);
+        let mut now = [0, 1, 2, 3, 4];
+        fn all(at: usize, now: &mut [usize; 5], look: &mut dyn FnMut(&[usize; 5])) {
+            if at == 5 {
+                return look(now);
+            }
+            for i in at..5 {
+                now.swap(at, i);
+                all(at + 1, now, look);
+                now.swap(at, i);
+            }
+        }
+        all(0, &mut now, &mut |n| {
+            let sum: f32 = (0..5).map(|r| fits(n[r], r)).sum();
+            if sum > best.0 {
+                best = (sum, *n);
+            }
+        });
+        Some(best.1)
+    }
     /// The roles somebody would expect a champion in: at least a tenth of its games. Most common first.
     pub fn common(&self, champ: i32) -> Vec<&Count> {
         let mut v: Vec<&Count> = self.counts.iter().filter(|c| c.champ == champ).collect();
@@ -692,6 +724,19 @@ mod tests {
         assert_eq!(own.due(3), Some(3));
         own.lines[3].done = true;
         assert_eq!(own.due(3), None);
+    }
+    #[test]
+    fn a_team_finds_its_places() {
+        let mut t = Tiers { matches: 100, ..Default::default() };
+        // Champion 10 is a top laner that is also played mid; 12 a mid laner through and through.
+        for (champ, role, games) in [(10, 0, 60), (10, 2, 40), (11, 1, 50), (12, 2, 80), (13, 3, 90), (14, 4, 70)] {
+            t.counts.push(Count { champ, role, games, ..Default::default() });
+        }
+        assert_eq!(t.places(&[(14, false), (12, false), (10, false), (13, false), (11, true)]), Some([2, 4, 1, 3, 0]));
+        // Smite counts for more than habit, and somebody never seen takes what is left.
+        assert_eq!(t.places(&[(12, true), (99, false), (10, false), (13, false), (14, false)]), Some([2, 0, 1, 3, 4]));
+        assert_eq!(t.places(&[(12, true)]), None);
+        assert_eq!(Tiers::default().places(&[(1, false); 5]), None);
     }
     #[test]
     fn common_roles_leave_out_the_odd_game() {
