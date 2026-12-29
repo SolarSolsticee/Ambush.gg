@@ -65,6 +65,8 @@ const WM_TRAY: u32 = WM_APP + 2;
 const WM_WAKE: u32 = WM_APP + 3;
 /// A setup asks the running program to make room.
 const WM_LEAVE: u32 = WM_APP + 4;
+/// Shift+Tab, while a game is in front.
+const HOTKEY: i32 = 1;
 const TICK: usize = 1;
 /// Asks what the friends are doing, while somebody looks.
 const FRIENDS: usize = 2;
@@ -74,8 +76,9 @@ const REST: usize = 3;
 const PAINT: usize = 4;
 /// Gives memory back that the graphics driver keeps for the next painting, once there was none for a while.
 const QUIET: usize = 5;
-/// Where the logo is among the icons, after the pages and the three buttons.
-const LOGO: usize = PAGES.len() + 3;
+/// The own profile and the logo among the icons, after the pages and the three buttons.
+const FACE: usize = PAGES.len() + 3;
+const LOGO: usize = FACE + 1;
 const TITLE: f32 = 56.0;
 const SIDE: f32 = 28.0;
 const WIDEST: f32 = 900.0;
@@ -86,6 +89,31 @@ enum Later {
     /// Make place for the new version; true: without a window.
     Renew(HWND, bool),
     Quit(HWND),
+    /// On top of the game, or whatever covers this part of the screen.
+    Over(HWND, RECT),
+    /// Back to where it was, and the game in front again.
+    Under(HWND, WINDOWPLACEMENT, Option<HWND>),
+    /// In sight, but without taking the keyboard from anybody.
+    Peek(HWND),
+}
+
+/// Where "back" leads.
+struct Stop {
+    page: Page,
+    scroll: f32,
+    kept: f32,
+    watched: Option<views::Watched>,
+    build: Option<(i32, u8)>,
+    /// What the page of players showed; nothing if it was left as it was.
+    shown: Option<Shown>,
+}
+struct Shown {
+    look: Look,
+    field: String,
+    opened: Option<views::Opened>,
+    versus: Option<insight::Versus>,
+    marks: std::collections::HashMap<i64, insight::Mark>,
+    champs: bool,
 }
 
 struct App {
@@ -129,6 +157,12 @@ struct App {
     /// Where the list was before a match was opened.
     kept: f32,
     asked: u64,
+    trail: Vec<Stop>,
+    /// Shown on top of a game: where the window was before, and whether it was open.
+    over: Option<(WINDOWPLACEMENT, bool)>,
+    hot: bool,
+    /// A game ended and its match is not there yet.
+    awaited: bool,
     placing: Option<Instant>,
     ticking: bool,
     visible: bool,
@@ -151,6 +185,31 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
                     let _ = ShowWindow(h, c);
                     if c != SW_HIDE && c != SW_MINIMIZE {
                         let _ = SetForegroundWindow(h);
+                    }
+                }
+                Later::Over(h, game) => {
+                    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                    if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+                        let _ = ShowWindow(h, SW_RESTORE);
+                    }
+                    // The first step may change the scale, when the game is on another screen.
+                    for _ in 0..2 {
+                        let r = middle(game, GetDpiForWindow(h) as f32 / 96.0);
+                        let _ = SetWindowPos(h, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_SHOWWINDOW);
+                    }
+                    let _ = SetForegroundWindow(h);
+                }
+                Later::Under(h, place, game) => {
+                    let _ = SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPlacement(h, &place);
+                    if let Some(g) = game {
+                        let _ = SetForegroundWindow(g);
+                    }
+                }
+                Later::Peek(h) => {
+                    let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                    for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                        let _ = SetWindowPos(h, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     }
                 }
                 Later::Quit(h) => {
@@ -247,6 +306,14 @@ fn monitor_of(h: HWND) -> RECT {
     }
 }
 
+/// The window's place on top of a game.
+fn middle(game: RECT, k: f32) -> RECT {
+    let fit = |want: f32, room: i32| ((want * k) as i32).min((room as f32 * 0.94) as i32);
+    let (w, h) = (fit(960.0, game.right - game.left), fit(820.0, game.bottom - game.top));
+    let (x, y) = ((game.left + game.right - w) / 2, (game.top + game.bottom - h) / 2);
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
 /// Where the game is, if it is on top and not minimised.
 fn game_area() -> Option<(HWND, RECT)> {
     unsafe {
@@ -334,7 +401,7 @@ impl App {
                 overlay,
                 board,
                 work,
-                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default() },
+                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default(), me: None, from: None },
                 pics: Pics::default(),
                 palette,
                 motion,
@@ -348,6 +415,10 @@ impl App {
                 kept: 0.0,
                 logo: logo(),
                 asked: 0,
+                trail: vec![],
+                over: None,
+                hot: false,
+                awaited: false,
                 placing: None,
                 ticking: false,
                 visible: false,
@@ -427,8 +498,8 @@ impl App {
         let mut hits = vec![];
         let segs = {
             // Between the name and the buttons.
-            let wide = 570f32.min(w - 284.0);
-            rect((w / 2.0 - wide / 2.0).max(152.0), 12.0, wide, 34.0)
+            let wide = 570f32.min(w - 328.0);
+            rect((w / 2.0 - wide / 2.0).min(w - 176.0 - wide).max(152.0), 12.0, wide, 34.0)
         };
         let max = unsafe { IsZoomed(self.hwnd) }.as_bool();
         // A new version takes the place of the name, where it is seen from every page.
@@ -449,7 +520,7 @@ impl App {
             self.icons[i].paint(r, k, |q, a| {
                 q.text(name, a, style(13.0, if on { 600 } else { 400 }, if on { p.text } else { p.dim }).center());
                 if page == Page::Live && live {
-                    q.circle(a.right() - 13.0, a.cy(), 3.0, p.good);
+                    q.circle(a.right() - 9.0, a.cy() - 6.0, 3.0, p.good);
                 }
             });
             hits.push(Hit { at: r, radius: 14.0, act: Act::Go(page) });
@@ -465,6 +536,25 @@ impl App {
                 q.icon(g, a, 10.0, if over && act == Act::Close { smooth_shapes::color::Color::WHITE } else { p.text });
             });
             hits.push(Hit { at: r, radius: 17.0, act });
+        }
+        let r = rect(w - 168.0, 12.0, 34.0, 34.0);
+        let over = self.hover == Some((true, FACE));
+        let (me, pics) = (&self.st.me, &mut self.pics);
+        self.icons[FACE].paint(r, k, |q, a| {
+            match me {
+                Some((_, icon)) => pics.draw(q, &data::Pic::Face(*icon), a.inset(3.0, 3.0), 14.0, &p),
+                None => {
+                    q.fill(a.inset(3.0, 3.0), 14.0, p.track);
+                    q.icon('\u{E77B}', a, 12.0, p.text);
+                }
+            }
+            if over {
+                q.stroke(a.inset(1.5, 1.5), 15.5, 1.5, p.accent);
+            }
+        });
+        hits.push(Hit { at: r, radius: 17.0, act: Act::Me });
+        for pic in self.pics.wanted.drain(..) {
+            self.work.pic(pic);
         }
         // After the buttons, because those are counted.
         if ready {
@@ -734,7 +824,7 @@ impl App {
 
     fn act(&mut self, a: Act) {
         match a {
-            Act::Go(p) => self.open(p),
+            Act::Go(p) => self.go(p),
             Act::Min => self.later.push(Later::Show(self.hwnd, SW_MINIMIZE)),
             Act::Max => {
                 let c = if unsafe { IsZoomed(self.hwnd) }.as_bool() { SW_RESTORE } else { SW_MAXIMIZE };
@@ -766,6 +856,8 @@ impl App {
             }
             Act::Rows(more) => self.set(|c| c.board.2 = overlay::spread(c.board.2, more)),
             Act::Cs => self.set(|c| c.cs = !c.cs),
+            Act::Hotkey => self.set(|c| c.hotkey = !c.hotkey),
+            Act::After => self.set(|c| c.after = !c.after),
             Act::Size(n) => self.set(|c| c.size = n),
             Act::Home => {
                 self.set(|c| (c.at, c.board) = (Config::default().at, Config::default().board));
@@ -794,7 +886,7 @@ impl App {
                     return self.change(|s| s.build = Some((c, role)));
                 }
                 if !matches!(self.st.page, Page::Tiers | Page::Champs) {
-                    // From elsewhere, "back" leads to the top of the list.
+                    self.leave(false);
                     self.open(Page::Champs);
                     self.kept = 0.0;
                 } else if self.st.build.is_none() {
@@ -902,10 +994,86 @@ impl App {
         self.work.unwatch();
         self.st.watched.take().is_some()
     }
+    /// Remember this place before something else takes it.
+    fn leave(&mut self, players: bool) {
+        let s = &mut self.st;
+        let shown = players.then(|| Shown {
+            look: std::mem::replace(&mut s.look, Look::Idle),
+            field: s.field.string(),
+            opened: s.opened.take(),
+            versus: s.versus.take(),
+            marks: std::mem::take(&mut s.marks),
+            champs: s.champs,
+        });
+        self.trail.push(Stop { page: s.page, scroll: self.scroll, kept: self.kept, watched: s.watched.take(), build: s.build.take(), shown });
+        if self.trail.len() > 12 {
+            self.trail.remove(0);
+        }
+        self.name_trail();
+    }
+    fn name_trail(&mut self) {
+        self.st.from = self.trail.last().map(|t| match &t.shown {
+            Some(Shown { opened: Some(_), .. }) if t.page == Page::Players => "the match".into(),
+            Some(Shown { look: Look::Done(d), .. }) if t.page == Page::Players => d.name.clone(),
+            _ => PAGES.iter().find(|p| p.0 == t.page).map_or("", |p| p.1).to_string(),
+        });
+    }
+    fn forget(&mut self) {
+        self.trail.clear();
+        self.st.from = None;
+    }
+    /// Through the tabs: a new start, so nothing to go back to.
+    fn go(&mut self, p: Page) {
+        if p != self.st.page {
+            self.forget();
+            self.open(p);
+        }
+    }
+    /// Go back to where the last jump came from.
+    fn retrace(&mut self) {
+        let Some(t) = self.trail.pop() else { return };
+        self.name_trail();
+        self.work.unwatch();
+        self.st.page = t.page;
+        (self.st.build, self.st.rune_note) = (t.build, "");
+        (self.st.field.focus, self.st.find.focus) = (false, false);
+        if let Some(s) = t.shown {
+            self.asked += 1;
+            self.st.field.set(&s.field);
+            (self.st.look, self.st.opened, self.st.versus, self.st.marks, self.st.champs) = (s.look, s.opened, s.versus, s.marks, s.champs);
+            // Ask again for whatever had not arrived.
+            match &self.st.look {
+                Look::Loading => self.work.lookup(self.asked, s.field),
+                Look::Done(d) => self.work.mark(d.matches.iter().flatten().filter(|m| !self.st.marks.contains_key(&m.id)).cloned().collect()),
+                _ => {}
+            }
+            if let Some(o) = self.st.opened.as_ref().filter(|o| o.data.is_none() || o.story.is_none()) {
+                self.work.detail(o.of.id);
+            }
+            if let Some(v) = self.st.versus.as_ref().filter(|v| v.data.is_none()) {
+                self.work.versus(v.with.clone());
+            }
+        }
+        self.st.watched = t.watched.map(|w| views::Watched { id: self.work.watch(w.name.clone(), self.st.tiers.region.clone()), ..w });
+        self.kept = t.kept;
+        self.paint_chrome();
+        self.fresh_at(t.scroll);
+        self.follow_friends();
+        self.scout();
+    }
+    fn can_go_back(&self) -> bool {
+        self.st.watched.is_some() || self.st.built() || self.st.page == Page::Players && (self.st.opened.is_some() || self.st.versus.is_some() || !self.trail.is_empty())
+    }
     fn back(&mut self) {
+        // One champion that was opened from another page.
+        if self.st.built() && self.trail.last().is_some_and(|t| t.shown.is_none()) {
+            return self.retrace();
+        }
         let build = self.st.built() && self.st.build.take().is_some();
         if self.unwatch() || build || self.st.page == Page::Players && (self.st.opened.take().is_some() || self.st.versus.take().is_some()) {
             self.fresh_at(self.kept);
+        } else if self.can_go_back() {
+            self.retrace();
         }
     }
     /// Another part of the opened match.
@@ -981,6 +1149,12 @@ impl App {
     }
     fn search(&mut self, q: String) {
         let q = q.trim().to_string();
+        let st = &self.st;
+        let same = |n: &str| n.eq_ignore_ascii_case(&q) || q.is_empty() && st.me.as_ref().is_some_and(|m| m.0 == n);
+        let other = matches!(&st.look, Look::Done(d) if !same(&format!("{}#{}", d.name, d.tag)));
+        if st.page != Page::Players || st.opened.is_some() || st.versus.is_some() || other {
+            self.leave(true);
+        }
         if self.st.page != Page::Players {
             self.open(Page::Players);
         }
@@ -1024,7 +1198,7 @@ impl App {
     }
     /// A new version starts when nobody would notice.
     fn renew_unseen(&mut self) {
-        if !self.visible && self.st.game.is_none() && matches!(self.st.update, update::Search::Ready(_)) {
+        if !self.visible && !self.awaited && self.st.game.is_none() && matches!(self.st.update, update::Search::Ready(_)) {
             self.later.push(Later::Renew(self.hwnd, true));
         }
     }
@@ -1032,10 +1206,18 @@ impl App {
         if self.st.moving {
             self.place(false);
         }
+        match self.over.take() {
+            // It was open before: back to that, below the game.
+            Some((place, true)) => return self.later.push(Later::Under(self.hwnd, place, self.front_game())),
+            Some((mut place, false)) => {
+                place.showCmd = SW_HIDE.0 as u32;
+                self.later.push(Later::Under(self.hwnd, place, self.front_game()));
+            }
+            None => self.later.push(Later::Show(self.hwnd, SW_HIDE)),
+        }
         self.visible = false;
         self.work.seen.store(false, std::sync::atomic::Ordering::Relaxed);
         self.follow_friends();
-        self.later.push(Later::Show(self.hwnd, SW_HIDE));
         self.renew_unseen();
         // Give back what only the window needed.
         self.settle();
@@ -1043,6 +1225,49 @@ impl App {
         let _ = self.page.paint(1.0, 1.0, 1.0, |_| {});
         self.pics.clear();
         self.gfx.trim();
+    }
+    fn front_game(&self) -> Option<HWND> {
+        self.st.game.as_ref().and_then(|_| game_area()).map(|g| g.0)
+    }
+    /// Shift+Tab in a game: both teams on top of it, and away again.
+    fn summon(&mut self) {
+        if self.over.is_some() {
+            return self.close();
+        }
+        if self.st.game.is_none() {
+            return;
+        }
+        let area = game_area().map_or_else(|| monitor_of(self.hwnd), |g| g.1);
+        let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let _ = unsafe { GetWindowPlacement(self.hwnd, &mut place) };
+        self.over = Some((place, self.visible));
+        self.go(Page::Live);
+        self.later.push(Later::Over(self.hwnd, area));
+        self.appear();
+    }
+    /// The game is over, or somebody went elsewhere: an ordinary window again.
+    fn unpin(&mut self) {
+        if let Some((place, true)) = self.over.take() {
+            self.later.push(Later::Under(self.hwnd, place, None));
+        } else {
+            self.later.push(Later::Peek(self.hwnd));
+        }
+    }
+    /// Show how the match went that just ended.
+    fn review(&mut self, m: data::Match) {
+        if self.over.is_some() {
+            self.unpin();
+        }
+        self.search(String::new());
+        self.work.detail(m.id);
+        self.st.opened = Some(views::Opened { of: m, data: None, story: None, part: 1, seat: 0 });
+        self.kept = 0.0;
+        self.later.push(Later::Peek(self.hwnd));
+        let shown = self.visible;
+        self.appear();
+        if shown {
+            self.fresh();
+        }
     }
     fn wake(&mut self) {
         let c = if unsafe { IsIconic(self.hwnd) }.as_bool() { SW_RESTORE } else { SW_SHOW };
@@ -1053,6 +1278,7 @@ impl App {
         if !std::mem::replace(&mut self.visible, true) {
             self.work.seen.store(true, std::sync::atomic::Ordering::Relaxed);
             self.work.look_for_update(update::Nudge::Opened);
+            self.work.me();
             (self.st.has_key, self.st.has_invite) = (self.work.has_key(), self.work.has_invite());
             self.layout();
             self.fresh_at(self.scroll);
@@ -1169,8 +1395,24 @@ impl App {
                     self.st.tier_state = s;
                     page |= matches!(self.st.page, Page::Tiers | Page::Champs) || self.st.page == Page::Live && self.st.picking.is_some();
                 }
+                News::Me(name, icon) => {
+                    self.st.me = Some((name, icon));
+                    self.paint_chrome();
+                }
+                News::Over(m) => {
+                    self.awaited = false;
+                    // Whoever is in the next game already does not want to read about the last one.
+                    match m.filter(|m| self.st.cfg.after && !m.remake && self.st.game.is_none() && !self.st.moving) {
+                        Some(m) => self.review(m),
+                        None => self.renew_unseen(),
+                    }
+                }
                 News::Pic(p, size, px) => {
+                    let mine = matches!((&p, &self.st.me), (data::Pic::Face(i), Some(m)) if *i == m.1);
                     self.pics.put(p, size, px);
+                    if mine {
+                        self.paint_chrome();
+                    }
                     page = true;
                 }
                 News::Game(g) => {
@@ -1183,6 +1425,10 @@ impl App {
                     }
                     self.st.game = g;
                     if changed {
+                        self.awaited = self.st.game.is_none();
+                        if self.awaited && self.over.is_some() {
+                            self.unpin();
+                        }
                         self.renew_unseen();
                         self.paint_chrome();
                         whole |= self.st.page == Page::Live;
@@ -1221,6 +1467,19 @@ impl App {
         let area = game_area();
         let front = unsafe { GetForegroundWindow() };
         let playing = self.st.cfg.overlay && self.st.game.is_some() && (work::testing() || area.is_some_and(|a| a.0 == front));
+        // Only while the game is in front, so that Shift+Tab stays what it is everywhere else.
+        let hot = !work::testing() && self.st.cfg.hotkey && self.st.game.is_some() && (self.over.is_some() || area.is_some_and(|a| a.0 == front));
+        if hot != self.hot {
+            unsafe {
+                if hot {
+                    // Somebody else may have it; then it is asked for again in a moment.
+                    self.hot = RegisterHotKey(Some(self.hwnd), HOTKEY, MOD_SHIFT | MOD_NOREPEAT, VK_TAB.0 as u32).is_ok();
+                } else {
+                    let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY);
+                    self.hot = false;
+                }
+            }
+        }
         if playing || self.st.moving {
             let sample;
             let g = match (&self.st.game, self.placing) {
@@ -1273,19 +1532,20 @@ impl App {
         let page = self.view() * 0.85;
         match k {
             VK_ESCAPE if self.st.moving => return self.place(false),
-            VK_1 | VK_2 | VK_3 | VK_4 | VK_5 | VK_6 if ctrl => return self.open(PAGES[(k.0 - VK_1.0) as usize].0),
+            VK_1 | VK_2 | VK_3 | VK_4 | VK_5 | VK_6 if ctrl => return self.go(PAGES[(k.0 - VK_1.0) as usize].0),
             VK_F if ctrl && champs && self.st.build.is_none() => {
                 self.scroll_to(0.0, true);
                 self.st.find.focus = true;
                 self.st.find.all = !self.st.find.text.is_empty();
             }
             VK_L | VK_F if ctrl => {
-                self.open(Page::Players);
+                self.go(Page::Players);
                 self.scroll_to(0.0, true);
                 self.st.field.focus = true;
                 self.st.field.all = !self.st.field.text.is_empty();
             }
-            VK_ESCAPE | VK_BACK if (self.st.watched.is_some() || self.st.built() || self.st.page == Page::Players && (self.st.opened.is_some() || self.st.versus.is_some())) && !writing => return self.back(),
+            VK_ESCAPE | VK_BACK if self.can_go_back() && !writing => return self.back(),
+            VK_ESCAPE if self.over.is_some() && !writing => return self.close(),
             VK_DOWN => return self.scroll_to(self.scroll + 70.0, true),
             VK_UP => return self.scroll_to(self.scroll - 70.0, true),
             VK_NEXT => return self.scroll_to(self.scroll + page, true),
@@ -1486,6 +1746,26 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             }
             return LRESULT(1);
         }
+        WM_XBUTTONUP if (w.0 >> 16 & 0xffff) as u16 == XBUTTON1 => {
+            with(|a| {
+                if a.can_go_back() {
+                    a.back();
+                }
+            });
+            return LRESULT(1);
+        }
+        WM_HOTKEY => {
+            with(|a| a.summon());
+            return zero;
+        }
+        // A click into the game sends it away.
+        WM_ACTIVATE if (w.0 & 0xffff) as u32 == WA_INACTIVE => {
+            with(|a| {
+                if a.over.is_some() {
+                    a.close();
+                }
+            });
+        }
         WM_KEYDOWN => {
             with(|a| a.key(VIRTUAL_KEY(w.0 as u16)));
             return zero;
@@ -1505,7 +1785,7 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_GETMINMAXINFO => {
             let k = GetDpiForWindow(h) as f32 / 96.0;
-            (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (820.0 * k) as i32, y: (480.0 * k) as i32 };
+            (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (860.0 * k) as i32, y: (480.0 * k) as i32 };
             return zero;
         }
         WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {

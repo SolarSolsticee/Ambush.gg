@@ -15,8 +15,8 @@ const people = { "Demo Player#NA1": "0a1b2c3d-1111-2222-3333-444455556666", "Ní
 const champs = [103, 64, 222, 412, 86, 157, 238];
 const history = (puuid) => ({
   games: {
-    games: Array.from({ length: 20 }, (_, i) => ({
-      gameId: 9000 + i, gameCreation: Date.now() - (i * 5 + 1) * 3600e3, gameDuration: i === 4 ? 180 : 1500 + ((i * 137) % 900),
+    games: (over && Date.now() - over > 5000 ? [-1] : []).concat(Array.from({ length: 20 }, (_, i) => i)).map((n) => [n, Math.max(n, 0)]).map(([n, i]) => ({
+      gameId: 9000 + n, gameCreation: Date.now() - (i * 5 + 1) * 3600e3, gameDuration: i === 4 ? 180 : 1500 + ((i * 137) % 900),
       queueId: [420, 420, 440, 450, 400][i % 5], gameMode: "CLASSIC",
       participants: [{ participantId: 3, championId: champs[i % champs.length], stats: {
         win: i % 5 !== 1 && i % 7 !== 3, kills: (i * 3) % 13, deaths: 1 + ((i * 5) % 8), assists: (i * 7) % 16, champLevel: 16,
@@ -67,6 +67,7 @@ function client(url, q, body) {
     return { puuid, gameName, tagLine, summonerLevel: 412, profileIconId: 588 };
   };
   if (p === "/lol-gameflow/v1/gameflow-phase") return "None";
+  if (p === "/lol-gameflow/v1/session") return { gameData: { gameId: 8999 } };
   if (p === "/lol-summoner/v1/current-summoner") return person("0a1b2c3d-1111-2222-3333-444455556666");
   if (p === "/lol-summoner/v1/alias/lookup") {
     const want = `${url.searchParams.get("gameName")}#${url.searchParams.get("tagLine")}`.toLowerCase();
@@ -92,7 +93,11 @@ const LANES = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
 const sides = { ORDER: ["Garen", "LeeSin", "Ahri", "Jinx", "Thresh"], CHAOS: ["Darius", "FiddleSticks", "Zed", "Caitlyn", "Lulu"] };
 const carry = [[3071, 3047], [3078], [3157, 3020, 3089], [3031, 3006], [3190]];
 const now = () => (Date.now() - start) / 1000;
+// Asking for /over ends the game; its match is in the history 5 seconds later.
+let over = 0;
 function game(url) {
+  if (url.pathname === "/over") over = Date.now();
+  if (over) return undefined;
   const players = Object.entries(sides).flatMap(([team, list]) => list.map((c, i) => ({
     championName: c, rawChampionName: `game_character_displayname_${c}`, level: 13 - i, position: LANES[i], team,
     riotId: team === "ORDER" && i === 2 ? "Demo Player#NA1" : `${c} Main#${100 + i}`, riotIdGameName: "", summonerName: "",

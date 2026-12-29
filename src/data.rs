@@ -277,6 +277,37 @@ fn tidy(h: History, puuid: &str) -> Vec<Match> {
 pub fn lookup(query: &str) -> Result<Profile, LookupError> {
     ask(query, true)
 }
+/// Whoever is signed in: name and picture.
+pub fn me() -> Option<(String, u32)> {
+    let s: Summoner = client()?.json("/lol-summoner/v1/current-summoner").ok()?;
+    (!s.game_name.is_empty()).then(|| (format!("{}#{}", s.game_name, s.tag_line), s.profile_icon_id))
+}
+/// The number the running game will have in the match history.
+pub fn game_id() -> Option<i64> {
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Session {
+        game_data: GameData,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct GameData {
+        game_id: i64,
+    }
+    let s: Session = client()?.json("/lol-gameflow/v1/session").ok()?;
+    Some(s.game_data.game_id).filter(|i| *i > 0)
+}
+/// The match that was just played, as soon as the client has it. `since`: when the game was first seen running.
+pub fn just_played(id: Option<i64>, since: i64) -> Option<Match> {
+    let h = client()?;
+    let me: Summoner = h.json("/lol-summoner/v1/current-summoner").ok()?;
+    let all = tidy(h.json(&format!("/lol-match-history/v1/products/lol/{}/matches?begIndex=0&endIndex=19", encode(&me.puuid))).ok()?, &me.puuid);
+    all.into_iter().find(|m| was_it(m, id, since))
+}
+fn was_it(m: &Match, id: Option<i64>, since: i64) -> bool {
+    // Without a number, only a match that ended after the game was seen can be it.
+    id.map_or(m.started + m.seconds as i64 * 1000 > since, |i| m.id == i)
+}
 /// The same for people who only happen to be in a game: nothing about them is written down.
 pub fn scout(query: &str) -> Option<Profile> {
     ask(query, false).ok()
@@ -1096,6 +1127,10 @@ pub struct Config {
     /// the middle of the column from the middle of the screen, its middle from the top, and from row to row.
     pub board: (f32, f32, f32),
     pub cs: bool,
+    /// Shift+Tab opens the players of the running game on top of it.
+    pub hotkey: bool,
+    /// Show the analysis of a match once it is over.
+    pub after: bool,
     /// 0 small, 1 medium, 2 large
     pub size: u8,
     /// The middle of the strip's top edge, as a share of the game window.
@@ -1116,7 +1151,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { overlay: true, lanes_on_tab: true, on_board: false, board: (-0.058, 0.44, 0.0701), cs: true, size: 1, at: (0.5, 0.035), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true, share: true, rank: 0 }
+        Config { overlay: true, lanes_on_tab: true, on_board: false, board: (-0.058, 0.44, 0.0701), cs: true, hotkey: true, after: true, size: 1, at: (0.5, 0.035), recent: vec![], collect: true, calm: false, speed: 1, start_menu: true, share: true, rank: 0 }
     }
 }
 impl Config {
@@ -1155,6 +1190,12 @@ mod tests {
         assert_eq!(at(r#"{"at":[0.5,0.012]}"#), Config::default().at);
         assert_eq!(at(r#"{"at":[0.3,0.012]}"#), (0.3, 0.012));
         assert_eq!(at("{}"), Config::default().at);
+    }
+    #[test]
+    fn the_match_just_played_is_known() {
+        let m = Match { id: 7, queue_id: 420, champ: 1, win: true, remake: false, kda: (0, 0, 0), cs: 0, level: 1, items: [0; 7], queue: "", seconds: 1800, started: 1_000_000, gold: 0, damage: 0, vision: 0 };
+        assert!(was_it(&m, Some(7), i64::MAX) && !was_it(&m, Some(8), 0));
+        assert!(was_it(&m, None, 1_200_000) && !was_it(&m, None, 2_900_000));
     }
     #[test]
     fn the_lockfile_is_read() {

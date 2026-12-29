@@ -25,6 +25,10 @@ pub enum News {
     /// Premultiplied BGRA.
     Pic(Pic, u32, Vec<u8>),
     Game(Option<Game>),
+    /// Whoever is signed in: name and picture.
+    Me(String, u32),
+    /// A game ended; this is its match, or nothing if it never got into the history.
+    Over(Option<Match>),
     Detail(i64, Option<Detail>),
     Story(i64, Option<Story>),
     /// How the player did in a match of the history.
@@ -45,6 +49,7 @@ pub enum News {
 enum Ask {
     Detail(i64),
     Friends,
+    Me,
     Versus(String),
     /// Champion, page, shards
     Runes(String, String, String),
@@ -147,6 +152,11 @@ impl Work {
         std::thread::spawn(move || {
             for a in rx {
                 match a {
+                    Ask::Me => {
+                        if let Some((name, icon)) = data::me() {
+                            p.send(News::Me(name, icon));
+                        }
+                    }
                     Ask::Friends => p.send(News::Friends(data::friends())),
                     Ask::Detail(id) => {
                         p.send(News::Detail(id, data::detail(id)));
@@ -234,6 +244,9 @@ impl Work {
     pub fn unwatch(&self) -> u32 {
         self.watching.fetch_add(1, Ordering::Relaxed) + 1
     }
+    pub fn me(&self) {
+        let _ = self.asks.send(Ask::Me);
+    }
     pub fn friends(&self) {
         let _ = self.asks.send(Ask::Friends);
     }
@@ -313,6 +326,26 @@ unsafe fn decode(wic: &IWICImagingFactory, png: &[u8], size: u32) -> Result<Vec<
     Ok(px)
 }
 
+/// Wait for the match of a game that ended. The client needs a moment to get it.
+fn over(post: &Post, games: &Arc<AtomicU32>, id: Option<i64>, since: i64) {
+    let (post, games, this) = (post.clone(), games.clone(), games.load(Ordering::Relaxed));
+    std::thread::spawn(move || {
+        let mut found = None;
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_secs(3));
+            // It went on after all, or the next one began.
+            if games.load(Ordering::Relaxed) != this {
+                break;
+            }
+            found = data::just_played(id, since);
+            if found.is_some() {
+                break;
+            }
+        }
+        post.send(News::Over(found));
+    });
+}
+
 /// Ask the game once a second while there is one.
 fn watch(post: Post, names: Arc<RwLock<Arc<Names>>>, seen: Arc<AtomicBool>) {
     let mut picked = None;
@@ -320,6 +353,9 @@ fn watch(post: Post, names: Arc<RwLock<Arc<Names>>>, seen: Arc<AtomicBool>) {
     let mut me = String::new();
     let mut playing = false;
     let mut misses = 0;
+    let games = Arc::new(AtomicU32::new(0));
+    // Its number in the history, and when it was first seen.
+    let (mut id, mut since) = (None, 0);
     loop {
         // Champion select only matters while somebody looks at the window.
         let pick = if !playing && seen.load(Ordering::Relaxed) { data::picking() } else { None };
@@ -330,6 +366,7 @@ fn watch(post: Post, names: Arc<RwLock<Arc<Names>>>, seen: Arc<AtomicBool>) {
         if !testing() && game_window().is_none() {
             if playing {
                 post.send(News::Game(None));
+                over(&post, &games, id, since);
             }
             (host, playing, misses) = (None, false, 0);
             me.clear();
@@ -356,6 +393,13 @@ fn watch(post: Post, names: Arc<RwLock<Arc<Names>>>, seen: Arc<AtomicBool>) {
         });
         match seen {
             Some(g) => {
+                if !playing {
+                    games.fetch_add(1, Ordering::Relaxed);
+                    (id, since) = (None, crate::pages::now_ms());
+                }
+                if id.is_none() {
+                    id = data::game_id();
+                }
                 (playing, misses) = (true, 0);
                 post.send(News::Game(Some(g)));
             }
@@ -366,6 +410,7 @@ fn watch(post: Post, names: Arc<RwLock<Arc<Names>>>, seen: Arc<AtomicBool>) {
                     playing = false;
                     me.clear();
                     post.send(News::Game(None));
+                    over(&post, &games, id, since);
                 }
             }
         }

@@ -28,7 +28,7 @@ The first start puts *Ambush.GG* into the Start menu, so Windows search finds it
 | **Champions** | Every champion, with its usual roles, win rate and games. Type to find one (Enter opens the first), or choose a role. A champion's page shows each role it is played in; click one for the runes, spells, items and matchups there. |
 | **Tier list** | Win, pick and ban rates that Ambush.GG counts itself. Needs an invite or a Riot key, see below. Click a champion for runes, spells, items and matchups. |
 | **Live game** | In champion select: how to build your pick, and *Use* puts the runes into the client (only the page named Ambush.GG is ever replaced). In a match: both teams, lane by lane, with recent form. |
-| **Overlay** | Shows by itself during a game. Hold Tab for the gold difference of every lane, below the strip or on the game's own scoreboard. *Settings → Move it* to place both. |
+| **Overlay** | Shows by itself during a game. Hold Tab for the gold difference of every lane, below the strip or on the game's own scoreboard. *Settings → Move it* to place both. Shift+Tab opens both teams on top of the game, to look anybody up. When the match is over, its analysis opens by itself. |
 
 Keys: `Ctrl+L` search, `Ctrl+1` to `Ctrl+6` pages, `F5` refresh, `Esc` back from a match.
 

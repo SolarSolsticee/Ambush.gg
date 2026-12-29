@@ -6,7 +6,7 @@ use crate::overlay::{colour, say};
 use crate::tiers::{self, Tiers};
 use crate::update;
 use crate::insight::{badge, notes_line, Mark, Versus};
-use crate::views::{segments, Opened, Watched, KINDS};
+use crate::views::{back_button, segments, Opened, Watched, KINDS};
 use smooth_compose::Painter;
 use smooth_shapes::color::{rgb, Color, Palette};
 use smooth_shapes::{rect, Rect};
@@ -41,6 +41,9 @@ pub enum Act {
     /// Rows of the scoreboard further apart, or closer.
     Rows(bool),
     Cs,
+    /// Shift+Tab in a game, and the analysis after it.
+    Hotkey,
+    After,
     Size(u8),
     Place,
     Home,
@@ -190,12 +193,18 @@ pub struct State {
     pub marks: HashMap<i64, Mark>,
     /// The people of a running game, by name
     pub scouted: HashMap<String, Option<Profile>>,
+    /// Whoever is signed in: name and picture.
+    pub me: Option<(String, u32)>,
+    /// Where "back" leads from a profile.
+    pub from: Option<String>,
 }
 
 pub const FIELD_TEXT: f32 = 15.0;
 const ROW: f32 = 62.0;
 const SEAT: f32 = 76.0;
 const GAP: f32 = 6.0;
+/// The row with the way back above a profile.
+const BACK: f32 = 50.0;
 
 pub fn field_rect(w: f32) -> Rect {
     rect(0.0, 2.0, w, 46.0)
@@ -243,13 +252,7 @@ impl State {
             return self.watched_height(w);
         }
         match self.page {
-            Page::Players if self.opened.is_some() => 62.0 + self.opened.as_ref().map_or(0.0, |o| self.detail_height(o)),
-            Page::Players => match &self.look {
-                Look::Done(_) if self.versus.is_some() => 62.0 + self.versus_height(),
-                Look::Done(p) if self.champs => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + self.champs_height(p),
-                Look::Done(p) => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + p.matches.as_ref().map_or(60.0, |m| m.len().max(1) as f32 * (ROW + GAP)) + 20.0,
-                _ => 420.0,
-            },
+            Page::Players => self.players_height() + if self.returns() { BACK } else { 0.0 },
             Page::Live => match (&self.game, self.picked()) {
                 (Some(g), _) => 118.0 + 34.0 + g.ours.len().max(g.theirs.len()) as f32 * (SEAT + GAP) + 40.0,
                 (None, Some((c, role))) => self.build_height(c, role),
@@ -258,7 +261,22 @@ impl State {
             Page::Friends => self.friends_height(),
             Page::Tiers => self.tiers_height(),
             Page::Champs => self.pool_height(w),
-            Page::Settings => 1000.0 + (3.0 + (self.cfg.lanes_on_tab && self.cfg.on_board) as u8 as f32) * (64.0 + GAP),
+            Page::Settings => 1000.0 + (5.0 + (self.cfg.lanes_on_tab && self.cfg.on_board) as u8 as f32) * (64.0 + GAP),
+        }
+    }
+    /// A profile that was reached from elsewhere has a way back.
+    fn returns(&self) -> bool {
+        self.from.is_some() && self.opened.is_none() && self.versus.is_none()
+    }
+    fn players_height(&self) -> f32 {
+        if let Some(o) = &self.opened {
+            return 62.0 + self.detail_height(o);
+        }
+        match &self.look {
+            Look::Done(_) if self.versus.is_some() => 62.0 + self.versus_height(),
+            Look::Done(p) if self.champs => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + self.champs_height(p),
+            Look::Done(p) => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + p.matches.as_ref().map_or(60.0, |m| m.len().max(1) as f32 * (ROW + GAP)) + 20.0,
+            _ => 420.0,
         }
     }
     pub fn paint(&self, q: &mut Painter, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
@@ -287,6 +305,12 @@ impl State {
         r.cut_top(62.0);
         if let Some(o) = &self.opened {
             return self.paint_detail(q, r, o, p, pics, hits);
+        }
+        if let Some(from) = self.from.as_ref().filter(|_| self.returns()) {
+            let mut head = r.cut_top(BACK);
+            head.h = 42.0;
+            back_button(q, &mut head, p, hits);
+            q.text(&format!("to {from}"), head, style(13.0, 400, p.dim));
         }
         match &self.look {
             Look::Done(d) if self.versus.is_some() => self.paint_versus(q, r, d, self.versus.as_ref().unwrap(), p, pics, hits),
@@ -504,6 +528,8 @@ impl State {
         let rows = [
             ("Show the overlay", "Gold difference and objective timers on top of the game", self.cfg.overlay, Act::Overlay),
             ("CS per minute", "Your own farm at the end of the strip", self.cfg.cs, Act::Cs),
+            ("Players with Shift+Tab", "Opens both teams on top of the game. Click someone to look them up", self.cfg.hotkey, Act::Hotkey),
+            ("Analysis after a game", "Ambush.GG shows how you did as soon as the match is in your history", self.cfg.after, Act::After),
         ];
         for (a, b, on, act) in rows {
             let c = r.cut_top(64.0);
