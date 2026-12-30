@@ -32,7 +32,7 @@ pub enum News {
     Detail(i64, Option<Detail>),
     Story(i64, Option<Story>),
     /// How the player did in a match of the history.
-    Mark(i64, Mark),
+    Mark(i64, crate::insight::Marked),
     /// Somebody in a running game.
     Scout(String, Option<Profile>),
     /// Somebody to compare with.
@@ -222,7 +222,12 @@ impl Work {
                 if now.load(Ordering::Relaxed) != id {
                     return;
                 }
-                let mark = data::detail(m.id).filter(|d| d.sides.len() == 2).and_then(|d| Mark::of(&d, mine(&d, m)?.seat));
+                let mark = data::detail(m.id).filter(|d| d.sides.len() == 2).and_then(|d| {
+                    let me = mine(&d, m)?.seat;
+                    let side = d.sides.iter().find(|s| s.lines.iter().any(|l| l.seat == me)).filter(|_| data::two_teams(m.queue_id));
+                    let mates = side.iter().flat_map(|s| &s.lines).filter(|l| l.seat != me && !l.name.is_empty()).map(|l| (l.name.clone(), l.champ)).collect();
+                    Some((Mark::of(&d, me)?, mates))
+                });
                 if let Some(k) = mark {
                     post.send(News::Mark(m.id, k));
                 }

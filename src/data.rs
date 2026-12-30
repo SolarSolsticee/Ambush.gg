@@ -432,6 +432,16 @@ fn remember_games(puuid: &str, new: &[Match]) -> Vec<Seen> {
     all
 }
 
+/// Matches two people played on the same side, and how many of them they won.
+pub fn together(a: &[Seen], b: &[Seen]) -> Vec<(i64, bool)> {
+    // With two teams, whoever has the same result was on the same side.
+    a.iter().filter(|x| two_teams(x.queue)).filter_map(|x| b.iter().find(|y| y.id == x.id && y.win == x.win).map(|_| (x.id, x.win))).collect()
+}
+/// All modes but Arena.
+pub fn two_teams(queue: u32) -> bool {
+    !(1700..1800).contains(&queue)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     All,

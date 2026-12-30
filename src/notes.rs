@@ -2,6 +2,10 @@
 
 /// Version, date, changes. Every change is one line, so it has to stay short.
 pub const NOTES: &[(&str, &str, &[&str])] = &[
+    ("1.7", "30 December 2026", &[
+        "Live games mark who plays together, with their win rate as a duo",
+        "Teammates on every profile: who they play with, and how it goes with and without them",
+    ]),
     ("1.6", "29 December 2026", &[
         "Both teams mirror each other everywhere, with the icon of the role between opponents",
         "Clicking a player opens their profile. The middle of a row unfolds the numbers of that match",

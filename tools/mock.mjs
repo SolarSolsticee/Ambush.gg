@@ -11,7 +11,10 @@ const tls = { key: fs.readFileSync(path.join(dir, "key.pem")), cert: fs.readFile
 const PASS = "secret";
 const AUTH = "Basic " + Buffer.from("riot:" + PASS).toString("base64");
 
-const people = { "Demo Player#NA1": "0a1b2c3d-1111-2222-3333-444455556666", "Níght Öwl#777": "p-2", "Zed Main#102": "p-3", "Jinx Main#103": "p-4", "Garen Main#100": "p-5" };
+const people = { "Demo Player#NA1": "0a1b2c3d-1111-2222-3333-444455556666", "Níght Öwl#777": "p-2", "Zed Main#102": "p-3", "Jinx Main#103": "p-4", "Garen Main#100": "p-5", "Caitlyn Main#103": "p-6", "Lulu Main#104": "p-7", "Riverwalker#NA1": "p-8", "Warded#NA1": "p-9" };
+// Whose matches somebody shares, and how many of them. All others have matches of their own.
+const shared = { "p-4": ["me", 11], "p-7": ["p-6", 2], "p-9": ["p-8", 5] };
+const own = (puuid, n) => { const at = ["", "", "p-2", "p-3", "p-4", "p-5", "p-6", "p-7", "p-8", "p-9"].indexOf(puuid); const s = shared[puuid]; return at < 0 || s?.[0] === "me" && n < s[1] ? 9000 + n : s && n < s[1] ? own(s[0], n) : 9000 + at * 1000 + n; };
 const champs = [103, 64, 222, 412, 86, 157, 238];
 // Seat (1 top … 5 support) and champion somebody nearly always plays: at home, off their one-trick, off-role.
 const habits = { "p-5": [1, 86], "p-3": [3, 157], "p-4": [5, 412] };
@@ -24,7 +27,7 @@ const habitual = (puuid) => {
 const usual = (puuid) => ({
   games: {
     games: (over && Date.now() - over > 5000 ? [-1] : []).concat(Array.from({ length: 20 }, (_, i) => i)).map((n) => [n, Math.max(n, 0)]).map(([n, i]) => ({
-      gameId: 9000 + n, gameCreation: Date.now() - (i * 5 + 1) * 3600e3, gameDuration: i === 4 ? 180 : 1500 + ((i * 137) % 900),
+      gameId: own(puuid, n), gameCreation: Date.now() - (i * 5 + 1) * 3600e3, gameDuration: i === 4 ? 180 : 1500 + ((i * 137) % 900),
       queueId: [420, 420, 440, 450, 400][i % 5], gameMode: "CLASSIC",
       participants: [{ participantId: 3, championId: champs[i % champs.length], stats: {
         win: i % 5 !== 1 && i % 7 !== 3, kills: (i * 3) % 13, deaths: 1 + ((i * 5) % 8), assists: (i * 7) % 16, champLevel: 16,
@@ -44,7 +47,7 @@ function match(id) {
   const me = mine.participants[0], cs = [1, 2, 0, 22, 25, 122, 254, 238, 51, 117];
   return { ...mine, participants: cs.map((c, i) => (i === 2 ? { ...me, ...spells(2), teamId: 100, stats: { ...me.stats, ...more(2) } } : {
       participantId: i + 1, teamId: i < 5 ? 100 : 200, championId: c, ...spells(i), stats: { ...more(i), win: i < 5 === me.stats.win, kills: (i * 5) % 11, deaths: 2 + (i % 6), assists: (i * 3) % 14, champLevel: 12 + (i % 6), goldEarned: 8000 + ((i * 1700) % 7000), totalDamageDealtToChampions: 6000 + ((i * 7919) % 24000), visionScore: 12 + i * 4, totalMinionsKilled: 30 + ((i * 47) % 200), item0: 3071, item1: 3047, item2: 3065, item6: 3340 } })),
-    participantIdentities: cs.map((_, i) => ({ participantId: i + 1, player: i === 2 ? { puuid: "0a1b2c3d-1111-2222-3333-444455556666", gameName: "Demo Player", tagLine: "NA1" } : i === 8 ? {} : { puuid: "x" + i, gameName: ["Night Owl", "Tall Order", "", "Small Wave", "Warded", "Long Lane", "Pathing", "Midnight", "", "Peel"][i], tagLine: "NA" + i } })),
+    participantIdentities: cs.map((_, i) => ({ participantId: i + 1, player: i === 2 ? { puuid: "0a1b2c3d-1111-2222-3333-444455556666", gameName: "Demo Player", tagLine: "NA1" } : i === 8 ? {} : { puuid: "x" + i, gameName: ["Night Owl", "Tall Order", "", "Small Wave", "Warded", "Long Lane", "Pathing", "Midnight", "", "Peel"][i], tagLine: "NA" + i + (i === 0 && id % 2 || i === 4 && id < 9002 ? "" : "x" + id) } })),
     teams: [100, 200].map((teamId, t) => ({ teamId, win: "Win", towerKills: 9 - t * 6, dragonKills: 3 - t * 2, baronKills: 1 - t, bans: [84, 157, 11, 555, 53].map((c, i) => ({ championId: c + t * 0, pickTurn: i })) })) };
 }
 const events = (m) => [

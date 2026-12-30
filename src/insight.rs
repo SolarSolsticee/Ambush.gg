@@ -122,9 +122,138 @@ pub fn notes(d: &Profile, champ: i32, role: Option<usize>) -> Vec<(String, Tone)
     }
     v
 }
-/// One line of them, as many as fit.
-pub fn notes_line(q: &mut Painter, a: Rect, d: &Profile, champ: i32, role: Option<usize>, left: bool, p: &Palette) {
+/// So many matches together make two people a duo, and so many make it likely. One is chance:
+/// people who queue at the same time meet again.
+pub const DUO: usize = 3;
+const MAYBE: usize = 2;
+/// People of one team who queued together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bond {
+    /// Their places in the team, without one's own.
+    pub with: Vec<usize>,
+    pub games: usize,
+    pub wins: usize,
+    pub sure: bool,
+    /// Tells the groups of a game apart.
+    pub group: usize,
+}
+/// Who of a team belongs together, by the matches they share. `first` is the number of the first group.
+pub fn bonds(team: &[Option<&Profile>], first: usize) -> Vec<Option<Bond>> {
+    let mut pairs = vec![];
+    for a in 0..team.len() {
+        for b in a + 1..team.len() {
+            if let (Some(x), Some(y)) = (team[a], team[b]) {
+                let n = data::together(&x.seen, &y.seen).len();
+                if n >= MAYBE {
+                    pairs.push((n, a, b));
+                }
+            }
+        }
+    }
+    pairs.sort_by_key(|p| std::cmp::Reverse(p.0));
+    let mut groups: Vec<(bool, Vec<usize>)> = vec![];
+    for (n, a, b) in pairs {
+        let at = |g: &[(bool, Vec<usize>)], who| g.iter().position(|g| g.1.contains(&who));
+        match (at(&groups, a), at(&groups, b)) {
+            (None, None) => groups.push((n >= DUO, vec![a, b])),
+            // Only what is certain makes a pair larger.
+            (Some(i), None) if n >= DUO => groups[i].1.push(b),
+            (None, Some(i)) if n >= DUO => groups[i].1.push(a),
+            (Some(i), Some(j)) if n >= DUO && i != j => {
+                let more = groups.remove(i.max(j)).1;
+                groups[i.min(j)].1.extend(more);
+            }
+            _ => {}
+        }
+    }
+    groups.sort_by_key(|g| g.1.iter().min().copied());
+    let mut out = vec![None; team.len()];
+    for (n, (sure, who)) in groups.into_iter().enumerate() {
+        let of = |i: usize| team[who[i]].map_or(&[][..], |p| &p.seen[..]);
+        // Those that all of them played.
+        let mut shared = data::together(of(0), of(1));
+        for i in 2..who.len() {
+            shared.retain(|s| of(i).iter().any(|x| (x.id, x.win) == *s));
+        }
+        for me in &who {
+            let mut with: Vec<usize> = who.iter().copied().filter(|w| w != me).collect();
+            with.sort();
+            out[*me] = Some(Bond { with, games: shared.len(), wins: shared.iter().filter(|s| s.1).count(), sure, group: first + n });
+        }
+    }
+    out
+}
+impl Bond {
+    /// `names`: the champions of the team.
+    pub fn text(&self, names: &[String]) -> String {
+        let other = self.with.first().and_then(|w| names.get(*w)).map_or("", |n| n.as_str());
+        let who = match (self.sure, self.with.len()) {
+            (true, 1) => format!("Duo with {other}"),
+            (false, _) => format!("Maybe duo with {other}"),
+            (_, n) => format!("Group of {}", n + 1),
+        };
+        match self.games {
+            0 => who,
+            n if n < DUO => format!("{who}  {}W {}L", self.wins, n - self.wins),
+            n => format!("{who}  {} of {n}", percent(self.wins as f32 / n as f32)),
+        }
+    }
+    fn colour(&self, p: &Palette) -> Color {
+        let c = rgb([0xa78bfa, 0x2dd4bf, 0xf472b6, 0xa3e635][self.group % 4]);
+        if p.dark { c } else { c.mix(Color::BLACK, 0.4) }
+    }
+}
+/// Somebody who was on the same side more than once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mate {
+    pub name: String,
+    pub games: usize,
+    pub wins: usize,
+    /// Start of the latest match, and the champion they played most.
+    pub last: i64,
+    pub champ: i32,
+}
+/// What is remembered of a match of the history: how the player did, and who was with them.
+pub type Marked = (Mark, Vec<(String, i32)>);
+/// The people somebody played with, most matches first.
+pub fn mates(matches: &[Match], marks: &std::collections::HashMap<i64, Marked>) -> Vec<Mate> {
+    let mut all: std::collections::HashMap<&str, Vec<(&Match, i32)>> = Default::default();
+    for m in matches {
+        for (name, champ) in marks.get(&m.id).iter().flat_map(|k| &k.1) {
+            all.entry(name).or_default().push((m, *champ));
+        }
+    }
+    let mut v: Vec<Mate> = all
+        .into_iter()
+        .filter(|(_, m)| m.len() >= MAYBE)
+        .map(|(name, m)| Mate {
+            name: name.into(),
+            games: m.len(),
+            wins: m.iter().filter(|m| m.0.win).count(),
+            last: m.iter().map(|m| m.0.started).max().unwrap_or(0),
+            champ: m.iter().map(|x| x.1).max_by_key(|c| (m.iter().filter(|x| x.1 == *c).count(), *c)).unwrap_or(0),
+        })
+        .collect();
+    v.sort_by(|a, b| (b.games, b.last, &a.name).cmp(&(a.games, a.last, &b.name)));
+    v
+}
+/// One line of them, as many as fit. Whom they play with comes first.
+#[allow(clippy::too_many_arguments)]
+pub fn notes_line(q: &mut Painter, a: Rect, d: &Profile, champ: i32, role: Option<usize>, bond: Option<(&Bond, String)>, left: bool, p: &Palette) {
     let mut a = a;
+    if let Some((b, s)) = bond {
+        let c = b.colour(p);
+        let w = (q.measure(&s, 11.0, 600).ceil() + 18.0).min(a.w);
+        let t = if left { a.cut_left(w) } else { a.cut_right(w) };
+        let t = rect(t.x, t.y + 2.0, t.w, 16.0);
+        if b.sure {
+            q.fill(t, t.h / 2.0, c.alpha(0.18));
+        } else {
+            q.stroke(t.inset(0.5, 0.5), t.h / 2.0, 1.0, c.alpha(0.5));
+        }
+        q.text(&s, t, style(11.0, 600, c).center());
+        let _ = if left { a.cut_left(9.0) } else { a.cut_right(9.0) };
+    }
     for (i, (s, tone)) in notes(d, champ, role).into_iter().enumerate() {
         let w = q.measure(&s, 11.0, 500).ceil() + 2.0;
         let gap = if i > 0 { 14.0 } else { 0.0 };
@@ -748,6 +877,49 @@ mod tests {
         // Without any mastery the client did not tell, so nobody is called new.
         let quiet = Profile { mastery: Default::default(), ..d.clone() };
         assert!(notes(&quiet, 5, None).iter().all(|n| n.1 != Tone::Odd));
+    }
+    fn played(ids: &[(i64, bool)]) -> Profile {
+        Profile { seen: ids.iter().map(|(id, win)| data::Seen { id: *id, at: *id, champ: 1, queue: 420, win: *win, kda: (0, 0, 0), cs: 0, secs: 1800 }).collect(), ..Default::default() }
+    }
+    #[test]
+    fn who_shares_matches_belongs_together() {
+        let a = played(&[(1, true), (2, true), (3, false), (4, true)]);
+        let b = played(&[(1, true), (2, true), (3, false), (9, true)]);
+        // Two together, and one against each other.
+        let c = played(&[(20, true), (21, false), (4, false)]);
+        let d = played(&[(20, true), (21, false), (30, true)]);
+        // Met once: chance.
+        let e = played(&[(30, true), (1, true)]);
+        let v = bonds(&[Some(&a), Some(&c), Some(&b), Some(&d), Some(&e)], 0);
+        assert_eq!(v[0], Some(Bond { with: vec![2], games: 3, wins: 2, sure: true, group: 0 }));
+        assert_eq!((v[2].as_ref().unwrap().with[0], v[2].as_ref().unwrap().group), (0, 0));
+        assert_eq!(v[1], Some(Bond { with: vec![3], games: 2, wins: 1, sure: false, group: 1 }));
+        assert_eq!(v[4], None);
+        let names: Vec<String> = ["Ahri", "Jinx", "Vi", "Lulu", "Zed"].map(String::from).into();
+        assert_eq!(v[0].as_ref().unwrap().text(&names), "Duo with Vi  67% of 3");
+        assert_eq!(v[1].as_ref().unwrap().text(&names), "Maybe duo with Lulu  1W 1L");
+        // Whoever is not known is in no group.
+        assert_eq!(bonds(&[Some(&a), None], 0), [None, None]);
+    }
+    #[test]
+    fn a_group_counts_what_all_of_them_played() {
+        let a = played(&[(1, true), (2, true), (3, false), (4, true)]);
+        let b = played(&[(1, true), (2, true), (3, false), (5, true), (6, true), (7, true)]);
+        let c = played(&[(5, true), (6, true), (7, true), (1, true)]);
+        let v = bonds(&[Some(&a), Some(&b), Some(&c)], 2);
+        assert_eq!(v[2], Some(Bond { with: vec![0, 1], games: 1, wins: 1, sure: true, group: 2 }));
+        assert_eq!(v[0].as_ref().unwrap().text(&[]), "Group of 3  1W 0L");
+    }
+    #[test]
+    fn mates_are_counted_from_the_matches() {
+        let k = Mark { score: 5.0, place: 1, win: true, best: false, part: 0.5 };
+        let m = |id, win| Match { id, win, started: id * 10, ..Default::default() };
+        let marks = [(1, vec![("A#1", 7), ("B#1", 8)]), (2, vec![("A#1", 9), ("C#1", 8)]), (3, vec![("A#1", 9), ("B#1", 8)])];
+        let marks = marks.into_iter().map(|(id, v)| (id, (k, v.into_iter().map(|(n, c)| (n.to_string(), c)).collect()))).collect();
+        let v = mates(&[m(3, true), m(2, false), m(1, true), m(4, true)], &marks);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0], Mate { name: "A#1".into(), games: 3, wins: 2, last: 30, champ: 9 });
+        assert_eq!((v[1].games, v[1].wins), (2, 2));
     }
     #[test]
     fn habits_come_from_games_with_roles() {

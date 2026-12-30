@@ -22,12 +22,12 @@ The first start puts *Ambush.GG* into the Start menu, so Windows search finds it
 |---|---|
 | **Players** | Type `Name#TAG`. Needs the League client open and signed in; finds players of your own region. |
 | | Every match has a score. Click one for the scoreboard and the gold graph with dragons, Baron and towers. *Analysis* takes one player apart, also against their lane opponent and what is usual for them; *Timeline* lists every kill and objective. |
-| | *Champions* shows win rate, KDA and CS per champion. *Compare* puts two players side by side. |
+| | *Champions* shows win rate, KDA and CS per champion. *Teammates* shows whom they play with and how often they win together. *Compare* puts two players side by side. |
 | **Friends** | Who is in a game, with which champion and for how long. Refreshes every ten seconds. Click one who is playing to see both teams with ranks (needs a Riot key). |
 | | *Live game* on any profile does the same for that player. Players who hide their name stay hidden. |
 | **Champions** | Every champion, with its usual roles, win rate and games. Type to find one (Enter opens the first), or choose a role. A champion's page shows each role it is played in; click one for the runes, spells, items and matchups there. |
 | **Tier list** | Win, pick and ban rates that Ambush.GG counts itself. Needs an invite or a Riot key, see below. Click a champion for runes, spells, items and matchups. |
-| **Live game** | In champion select: how to build your pick, and *Use* puts the runes into the client (only the page named Ambush.GG is ever replaced). In a match: both teams, lane by lane, with recent form and who is off their usual role or champion. |
+| **Live game** | In champion select: how to build your pick, and *Use* puts the runes into the client (only the page named Ambush.GG is ever replaced). In a match: both teams, lane by lane, with recent form and who is off their usual role or champion. Players of a team who share three or more of their latest matches are marked as a duo, two as a likely one. |
 | **Overlay** | Shows by itself during a game. Hold Tab for the gold difference of every lane, below the strip or on the game's own scoreboard. *Settings → Move* to place both. Shift+Tab opens both teams on top of the game, to look anybody up. When the match is over, its analysis opens by itself. |
 
 Keys: `Ctrl+L` search, `Ctrl+1` to `Ctrl+6` pages, `F5` refresh, `Esc` back. *Settings → Patch notes* lists what changed in every version.

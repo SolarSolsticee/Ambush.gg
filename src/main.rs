@@ -126,8 +126,8 @@ struct Shown {
     field: String,
     opened: Option<views::Opened>,
     versus: Option<insight::Versus>,
-    marks: std::collections::HashMap<i64, insight::Mark>,
-    champs: bool,
+    marks: std::collections::HashMap<i64, insight::Marked>,
+    tab: u8,
 }
 
 struct App {
@@ -423,7 +423,7 @@ impl App {
                 overlay,
                 board,
                 work,
-                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, notes: false, opened: None, watched: None, champs: false, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default(), me: None, from: None, renewing: false, renew_note: "" },
+                st: State { page: Page::Players, field, find: Default::default(), look: Look::Idle, names: Default::default(), game: None, cfg, moving: false, notes: false, opened: None, watched: None, tab: 0, kind: data::Kind::All, friends: None, tiers: Default::default(), tier_state: tiers::State::NoKey, role: 5, has_key: false, has_invite: false, key_note: "", build: None, rune_note: "", picking: None, versus: None, marks: Default::default(), scouted: Default::default(), update: Default::default(), me: None, from: None, renewing: false, renew_note: "" },
                 pics: Pics::default(),
                 palette,
                 motion,
@@ -952,7 +952,7 @@ impl App {
                     self.watch(w.name.clone());
                 }
             }
-            Act::Tab(c) => self.change(|s| s.champs = c),
+            Act::Tab(c) => self.change(|s| s.tab = c),
             Act::Kind(k) => self.change(|s| s.kind = k),
             Act::Role(r) => {
                 self.change(|s| s.role = r);
@@ -1041,7 +1041,7 @@ impl App {
             opened: s.opened.take(),
             versus: s.versus.take(),
             marks: std::mem::take(&mut s.marks),
-            champs: s.champs,
+            tab: s.tab,
         });
         self.trail.push(Stop { page: s.page, scroll: self.scroll, kept: self.kept, watched: s.watched.take(), build: s.build.take(), shown });
         if self.trail.len() > 12 {
@@ -1083,7 +1083,7 @@ impl App {
             self.asked += 1;
             (self.st.renewing, self.st.renew_note) = (false, "");
             self.st.field.set(&s.field);
-            (self.st.look, self.st.opened, self.st.versus, self.st.marks, self.st.champs) = (s.look, s.opened, s.versus, s.marks, s.champs);
+            (self.st.look, self.st.opened, self.st.versus, self.st.marks, self.st.tab) = (s.look, s.opened, s.versus, s.marks, s.tab);
             // Ask again for whatever had not arrived.
             match &self.st.look {
                 Look::Loading => self.work.lookup(self.asked, s.field),

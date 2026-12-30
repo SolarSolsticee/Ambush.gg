@@ -32,7 +32,7 @@ features = [
 
 [package]
 name = "ambush"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2021"
 description = "Ambush.GG: a small native companion for League of Legends"
 

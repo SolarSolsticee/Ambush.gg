@@ -6,7 +6,7 @@ use crate::overlay::{colour, say};
 use crate::tiers::{self, Tiers};
 use crate::notes::NOTES;
 use crate::update;
-use crate::insight::{badge, notes_line, Mark, Versus};
+use crate::insight::{badge, bonds, notes_line, Marked, Versus};
 use crate::views::{back_button, segments, Opened, Watched, KINDS};
 use smooth_compose::Painter;
 use smooth_shapes::color::{rgb, Color, Palette};
@@ -52,7 +52,7 @@ pub enum Act {
     Watch(String),
     Again,
     Back,
-    Tab(bool),
+    Tab(u8),
     Kind(Kind),
     Role(u8),
     /// Which ranks to show numbers of.
@@ -181,8 +181,8 @@ pub struct State {
     pub notes: bool,
     pub opened: Option<Opened>,
     pub watched: Option<Watched>,
-    /// Champions instead of matches.
-    pub champs: bool,
+    /// Of a profile: matches, champions, teammates.
+    pub tab: u8,
     pub kind: Kind,
     pub friends: Option<Result<Vec<Friend>, LookupError>>,
     pub tiers: Arc<Tiers>,
@@ -198,7 +198,7 @@ pub struct State {
     pub picking: Option<(i32, u8)>,
     pub versus: Option<Versus>,
     /// Match → how the player did
-    pub marks: HashMap<i64, Mark>,
+    pub marks: HashMap<i64, Marked>,
     /// The people of a running game, by name
     pub scouted: HashMap<String, Option<Profile>>,
     /// Whoever is signed in: name and picture.
@@ -290,7 +290,8 @@ impl State {
         }
         match &self.look {
             Look::Done(_) if self.versus.is_some() => 62.0 + self.versus_height(),
-            Look::Done(p) if self.champs => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + self.champs_height(p),
+            Look::Done(p) if self.tab == 1 => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + self.champs_height(p),
+            Look::Done(p) if self.tab == 2 => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + self.mates_height(p),
             Look::Done(p) => 62.0 + 92.0 + 112.0 + 62.0 + 40.0 + p.matches.as_ref().map_or(60.0, |m| m.len().max(1) as f32 * (ROW + GAP)) + 20.0,
             _ => 420.0,
         }
@@ -425,8 +426,11 @@ impl State {
         }
 
         let bar = r.cut_top(44.0);
-        segments(q, rect(bar.x, bar.y + 2.0, 196.0, 32.0), &["Matches", "Champions"], self.champs as usize, p, hits, |i| Act::Tab(i == 1));
-        if self.champs {
+        segments(q, rect(bar.x, bar.y + 2.0, 294.0, 32.0), &["Matches", "Champions", "Teammates"], self.tab as usize, p, hits, |i| Act::Tab(i as u8));
+        if self.tab == 2 {
+            return self.paint_mates(q, r, d, p, pics, hits);
+        }
+        if self.tab == 1 {
             let on = KINDS.iter().position(|k| k.0 == self.kind).unwrap_or(0);
             segments(q, rect(bar.right() - 280.0, bar.y + 2.0, 280.0, 32.0), &KINDS.map(|k| k.1), on, p, hits, |i| Act::Kind(KINDS[i].0));
             return self.champs(q, r, d, p, pics, hits);
@@ -469,7 +473,7 @@ impl State {
         two(q, r.cut_left(80.0), &format!("{} CS", m.cs), p.text, &format!("{:.1} / min", m.cs as f32 * 60.0 / m.seconds.max(1) as f32));
         q.text(&ago(now - m.started - m.seconds as i64 * 1000), r.cut_right(62.0), style(12.0, 400, p.faint).right());
         let slot = r.cut_right(56.0);
-        if let Some(k) = self.marks.get(&m.id) {
+        if let Some((k, _)) = self.marks.get(&m.id) {
             badge(q, slot, k, p);
         }
         // The build, as far as there is room for it.
@@ -518,6 +522,9 @@ impl State {
         q.text(&line.join("   \u{00B7}   "), head, style(12.0, 400, p.dim).center());
 
         q.text("Gold is what each player\u{2019}s items cost, so unspent gold is not in it.", r.cut_top(34.0), style(12.0, 400, p.faint).center());
+        let known = |s: &[Seat]| s.iter().map(|s| self.scouted.get(&s.name).and_then(|d| d.as_ref())).collect::<Vec<_>>();
+        let names = |s: &[Seat]| s.iter().map(|s| s.champ_name.clone()).collect::<Vec<_>>();
+        let teams = [(bonds(&known(&g.ours), 0), names(&g.ours)), (bonds(&known(&g.theirs), 2), names(&g.theirs))];
         for i in 0..g.ours.len().max(g.theirs.len()) {
             let row = r.cut_top(SEAT);
             r.cut_top(GAP);
@@ -531,7 +538,8 @@ impl State {
                     seat(q, rect(c.x, c.y, c.w, SEAT), s, who.map_or(0, |d| d.level), left, p, pics, hits);
                     if let Some(d) = who {
                         let l = rect(c.x + 14.0, c.bottom() - 24.0, c.w - 28.0, 18.0);
-                        notes_line(q, l, d, champ, g.lanes.then_some(i), left, p);
+                        let (bonds, names) = &teams[!left as usize];
+                        notes_line(q, l, d, champ, g.lanes.then_some(i), bonds[i].as_ref().map(|b| (b, b.text(names))), left, p);
                     }
                 }
             }

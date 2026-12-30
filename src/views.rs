@@ -1,5 +1,5 @@
 //! The larger lists: one match, champions of a player, friends, and the tier list.
-use crate::insight::{badge, facing, mine, notes_line, Mark, FACING};
+use crate::insight::{badge, bonds, mates, facing, mine, notes_line, Mark, DUO, FACING};
 use crate::data::{self, Detail, Doing, Friend, Kind, LookupError, Match, Pic, Profile, Side, Story};
 use crate::live::{clock, signed, thousands};
 use crate::look::{role_icon, style, Aligned, Pics};
@@ -390,6 +390,57 @@ impl State {
         }
     }
 
+    // ---------- teammates ----------
+
+    pub fn mates_height(&self, d: &Profile) -> f32 {
+        34.0 + mates(d.matches.as_deref().unwrap_or_default(), &self.marks).len().max(1) as f32 * (CHAMP + GAP) + 34.0
+    }
+    pub fn paint_mates(&self, q: &mut Painter, mut r: Rect, d: &Profile, p: &Palette, pics: &mut Pics, hits: &mut Vec<Hit>) {
+        let all: Vec<&Match> = d.matches.iter().flatten().filter(|m| !m.remake).collect();
+        let read: Vec<&&Match> = all.iter().filter(|m| self.marks.contains_key(&m.id)).collect();
+        q.text(&format!("Whoever was on the same team at least twice, from {} recent matches.", read.len()), r.cut_top(34.0), style(12.0, 400, p.faint));
+        let list = mates(d.matches.as_deref().unwrap_or_default(), &self.marks);
+        if list.is_empty() {
+            let s = if read.is_empty() && !all.is_empty() { "Reading the matches\u{2026}" } else { "Nobody so far." };
+            return q.text(s, r.cut_top(40.0), style(13.0, 400, p.dim));
+        }
+        let wins = read.iter().filter(|m| m.win).count();
+        for m in list {
+            let a = r.cut_top(CHAMP);
+            r.cut_top(GAP);
+            q.fill(a, 15.0, p.card);
+            hits.push(Hit { at: a, radius: 15.0, act: Act::Find(m.name.clone()) });
+            let mut l = a.inset(10.0, 7.0);
+            pics.draw(q, &Pic::Champ(self.champ(m.champ).0), l.cut_left(36.0), 11.0, p);
+            l.cut_left(12.0);
+            let two = |q: &mut Painter, mut a: Rect, t: &str, col: Color, b: &str| {
+                q.text(t, a.cut_top(19.0), style(13.0, 600, col));
+                q.text(b, a, style(11.0, 400, p.dim));
+            };
+            let rate = |w: usize, n: usize| w as f32 / n.max(1) as f32;
+            let win = rate(m.wins, m.games);
+            // How it goes without them, if there is enough to tell.
+            let without = l.cut_right(120.0);
+            let (n, w) = (read.len() - m.games.min(read.len()), wins - m.wins.min(wins));
+            if n >= 3 {
+                two(q, without, &format!("{:.0}%", rate(w, n) * 100.0), p.text, &format!("{n} without them"));
+            }
+            let mut with = l.cut_right(170.0);
+            let ring = with.cut_left(36.0);
+            q.ring(ring.x + 14.0, ring.cy(), 11.0, 3.0, win, rate_colour(win, p), p.track);
+            two(q, with, &format!("{:.0}%", win * 100.0), rate_colour(win, p), &format!("{}W {}L together", m.wins, m.games - m.wins));
+            let tag = l.cut_right(100.0);
+            let b = tag.center(84.0, 22.0);
+            if m.games >= DUO {
+                q.fill(b, 11.0, p.accent.alpha(0.16));
+                q.text("Duo", b, style(11.0, 600, p.accent).center());
+            } else {
+                q.text("Maybe a duo", b, style(11.0, 400, p.faint).center());
+            }
+            two(q, l, &m.name, p.text, &format!("{} games  \u{00B7}  last {}", m.games, ago(now_ms() - m.last)));
+        }
+    }
+
     // ---------- friends ----------
 
     pub fn friends_height(&self) -> f32 {
@@ -540,6 +591,9 @@ impl State {
             if b.bans.get(i).is_some_and(|b| !b.is_empty()) {
                 q.text("Bans", far(&mut top, 38.0), t(style(11.0, 400, p.faint)));
             }
+            let known: Vec<_> = side.iter().map(|s| self.scouted.get(&s.name).and_then(|d| d.as_ref())).collect();
+            let names: Vec<String> = side.iter().map(|s| self.champ(s.champ).1).collect();
+            let bonds = bonds(&known, i * 2);
             for (n, s) in side.iter().enumerate() {
                 let a = c.cut_top(SEAT);
                 c.cut_top(GAP);
@@ -547,7 +601,7 @@ impl State {
                 let mut l = a.inset(9.0, 7.0);
                 let line = l.cut_bottom(18.0);
                 if let Some(Some(d)) = self.scouted.get(&s.name) {
-                    notes_line(q, rect(line.x + 2.0, line.y, line.w - 4.0, line.h), d, s.champ, b.lanes.then_some(n), left, p);
+                    notes_line(q, rect(line.x + 2.0, line.y, line.w - 4.0, line.h), d, s.champ, b.lanes.then_some(n), bonds[n].as_ref().map(|b| (b, b.text(&names))), left, p);
                 }
                 let (key, champ) = self.champ(s.champ);
                 let icon = near(&mut l, 38.0);
